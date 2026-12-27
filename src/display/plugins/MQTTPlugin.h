@@ -4,23 +4,29 @@
 #include <MQTT.h>
 #include <WiFi.h>
 
-constexpr int MQTT_CONNECTION_RETRIES = 5;
-constexpr int MQTT_CONNECTION_DELAY = 1000;
+#include <mutex>
 
 class MQTTPlugin : public Plugin {
   public:
     void setup(Controller *controller, PluginManager *pluginManager) override;
-    bool connect(Controller *controller);
-    void loop() override { client.loop(); };
+    void loop() override {}
 
   private:
-    void publish(const std::string &topic, const std::string &message);
-    void publishBrewState(const char *state);
-    void publishDiscovery(Controller *controller);
+    struct State {
+        float temperature, target;
+        int mode;
+        bool brewing;
+    };
+    std::mutex mutex;
+    State latest{}, sent{};
+    uint32_t failedAt = 0, retryMs = 0;
+    void tick(Controller *controller);
+    Controller *controller = nullptr;
+    bool connect(Controller *controller);
+    bool publish(const std::string &topic, const std::string &message);
+    bool publishState(bool refresh);
+    bool publishDiscovery(Controller *controller);
     MQTTClient client;
     WiFiClient net;
-
-    float lastTemperature = 0;
 };
-
-#endif // MQTTPLUGIN_H
+#endif
