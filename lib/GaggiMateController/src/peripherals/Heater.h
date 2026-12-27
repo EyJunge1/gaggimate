@@ -1,13 +1,13 @@
 #ifndef HEATER_H
 #define HEATER_H
 #include "Autotune/Autotune.h"
-#include "Max31855Thermocouple.h"
 #include "TemperatureSensor.h"
 #include <SimplePID/SimplePID.h>
 #include <atomic>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <memory>
+#include <mutex>
 
 constexpr float MAX_AUTOTUNE_TEMP = 125.0f;
 constexpr float TUNER_OUTPUT_SPAN = 1000.0f;
@@ -29,8 +29,14 @@ class Heater {
     void loop();
 
     void setSetpoint(float setpoint);
-    float getSetpoint() { return setpoint; };
-    float getDutyCycle() const { return output / TUNER_OUTPUT_SPAN * 100.0f; }
+    float getSetpoint() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return setpoint;
+    };
+    float getDutyCycle() const {
+        std::lock_guard<std::mutex> lock(mutex);
+        return output / TUNER_OUTPUT_SPAN * 100.0f;
+    }
     void setTunings(float Kp, float Ki, float Kd);
     void autotune(int testTimeSec, int windowSize, int heaterWattage);
     bool isAutotuning() const { return autotuning; }
@@ -47,7 +53,8 @@ class Heater {
     void setupPid();
     void setupAutotune(int testTimeSec, int windowSize, int heaterWattage);
     void loopPid();
-    void loopAutotune();
+    void loopAutotune(std::unique_lock<std::mutex> &lock, uint32_t cycle);
+    void disableOutput();
     float softPwm(uint32_t windowSize);
     void requestOutput(bool on);
     void writeOutput(bool on);
@@ -65,6 +72,8 @@ class Heater {
     heater_autotune_fail_callback_t autotune_fail_callback;
     HeaterCoordinator *coordinator = nullptr;
 
+    mutable std::mutex mutex;
+    uint32_t generation = 0;
     float temperature = 0.0f;
     float output = 0.0f;
     float setpoint = 0.0f;
