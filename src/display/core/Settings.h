@@ -82,13 +82,13 @@ String serializeAutoWakeupSchedules(const std::vector<AutoWakeupSchedule> &sched
 
 template <> struct PreferencesCodec<std::vector<AutoWakeupSchedule>> {
     static std::vector<AutoWakeupSchedule> read(Preferences &prefs, const char *key, const std::vector<AutoWakeupSchedule> &def);
-    static void write(Preferences &prefs, const char *key, const std::vector<AutoWakeupSchedule> &value);
+    static bool write(Preferences &prefs, const char *key, const std::vector<AutoWakeupSchedule> &value);
 };
 
 // Persist only a compact profile reference, retaining legacy JSON reads.
 struct MachineProfileSelectionCodec {
     static String read(Preferences &prefs, const char *key, const String &def);
-    static void write(Preferences &prefs, const char *key, const String &value);
+    static bool write(Preferences &prefs, const char *key, const String &value);
     static std::atomic<esp_err_t> lastError;
 };
 
@@ -316,7 +316,7 @@ class Settings {
     bool isClock24hFormat() const { return clock24hFormat.get(); }
     String getSelectedProfile() const { return selectedProfile.get(); }
     String getStartupProfile() const { return startupProfile.get(); }
-    const std::vector<String> &getFavoritedProfiles() const { return favoritedProfiles.get(); }
+    std::vector<String> getFavoritedProfiles() const { return favoritedProfiles.get(); }
     std::vector<String> getProfileOrder() const { return profileOrder.get(); }
     int getMainBrightness() const { return mainBrightness.get(); }
     int getStandbyBrightness() const { return standbyBrightness.get(); }
@@ -372,8 +372,9 @@ class Settings {
     bool isAutoWakeupEnabled() const { return autowakeupEnabled.get(); }
     std::vector<AutoWakeupSchedule> getAutoWakeupSchedules() const { return autowakeupSchedules.get(); }
     String getButtonBehavior(int index) const {
-        if (index >= 0 && index < buttonBehavior.get().size())
-            return buttonBehavior.get()[index];
+        const auto behaviors = buttonBehavior.get();
+        if (index >= 0 && index < behaviors.size())
+            return behaviors[index];
         return "";
     };
     std::vector<String> getButtonBehaviorList() const { return buttonBehavior.get(); }
