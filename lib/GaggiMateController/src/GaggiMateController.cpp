@@ -1,5 +1,6 @@
 #include "GaggiMateController.h"
 #include "MachineHardwareSettings.h"
+#include "PingWatchdog.h"
 #include "utilities.h"
 #include <Arduino.h>
 #include <ExtensionIOXL9555.hpp>
@@ -422,6 +423,8 @@ void GaggiMateController::loop() {
     // NONE also clears the display's old fault after a successful controller restart.
     if (_comms.isConnected() && controllerErrorPending.exchange(false))
         _comms.sendError(errorState);
+    // Read the ping first: a newer dispatch timestamp than 'now' would look a full wrap old.
+    const uint32_t lastPing = lastPingTime.load();
     unsigned long now = millis();
 
     // Keep zero tracking and idle display quantization out of the measurement
@@ -433,7 +436,7 @@ void GaggiMateController::loop() {
         hardwareScale->setBrewingActive(scaleActivity);
     }
 
-    if (lastPingTime < now && (now - lastPingTime) / 1000 > PING_TIMEOUT_SECONDS) {
+    if (pingTimedOut(now, lastPing) && lastPingTime.load() == lastPing) {
         handlePingTimeout();
     }
     if (_config.capabilites.dualBoiler)

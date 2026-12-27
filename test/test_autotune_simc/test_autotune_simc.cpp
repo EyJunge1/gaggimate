@@ -10,6 +10,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -166,6 +167,57 @@ static void test_identification_independent_of_uptime() {
     }
 }
 
+static void test_autotune_timeout_across_millis_wrap() {
+    Autotune at;
+    at.setWindowsize(6);
+    at.setTimeOut(120);
+    for (const uint32_t start : {0u, UINT32_MAX - 10000u, UINT32_MAX - 2000u}) {
+        at.reset();
+        for (uint32_t i = 0; i <= 125; ++i)
+            at.updateMillis(30.0f, start + i * 1000u);
+        TEST_ASSERT_FALSE(at.isFinished());
+        TEST_ASSERT_TRUE(at.maxPowerOn);
+        at.updateMillis(30.0f, start + 125001u);
+        TEST_ASSERT_TRUE(at.isFinished());
+        TEST_ASSERT_TRUE(at.isTimedOut());
+        TEST_ASSERT_FALSE(at.maxPowerOn);
+    }
+}
+
+static void test_autotune_identification_across_wrap() {
+    Autotune base, wrapped;
+    for (uint32_t i = 0; i < 120; ++i) {
+        const float temp = 25.0f + (i > 12 ? (i - 12) * 0.4f : 0.0f);
+        base.updateMillis(temp, i * 999u);
+        wrapped.updateMillis(temp, UINT32_MAX - 15000u + i * 999u);
+    }
+    TEST_ASSERT_TRUE(wrapped.isFinished());
+    TEST_ASSERT_FALSE(wrapped.isTimedOut());
+    TEST_ASSERT_TRUE(base.getKp() > 0);
+    TEST_ASSERT_EQUAL_FLOAT(base.getKp(), wrapped.getKp());
+    TEST_ASSERT_EQUAL_FLOAT(base.getSystemDelay(), wrapped.getSystemDelay());
+}
+
+static void test_autotune_sample_limit_and_reset() {
+    Autotune at;
+    at.setWindowsize(UINT32_MAX);
+    at.setTimeOut(100000.0f);
+    TEST_ASSERT_EQUAL_FLOAT(300.0f, at.getTimeOut());
+    for (int i = 0; i < 20; ++i)
+        at.updateMillis(30.0f, 42);
+    TEST_ASSERT_TRUE(at.maxPowerOn);
+    for (int i = 0; i < 310; ++i)
+        at.updateMillis(30.0f, 42);
+    TEST_ASSERT_TRUE(at.isTimedOut());
+    TEST_ASSERT_FALSE(at.maxPowerOn);
+    at.reset();
+    at.updateMillis(30.0f, 1000);
+    TEST_ASSERT_FALSE(at.isFinished());
+    at.updateMillis(30.0f, 321000);
+    TEST_ASSERT_TRUE(at.isTimedOut());
+    TEST_ASSERT_FALSE(at.maxPowerOn);
+}
+
 int main(int argc, char **argv) {
     UNITY_BEGIN();
     RUN_TEST(test_simc_boiler_typical);
@@ -173,5 +225,8 @@ int main(int argc, char **argv) {
     RUN_TEST(test_tau2_recovery_noiseless);
     RUN_TEST(test_tau2_recovery_with_quantisation);
     RUN_TEST(test_identification_independent_of_uptime);
+    RUN_TEST(test_autotune_timeout_across_millis_wrap);
+    RUN_TEST(test_autotune_identification_across_wrap);
+    RUN_TEST(test_autotune_sample_limit_and_reset);
     return UNITY_END();
 }

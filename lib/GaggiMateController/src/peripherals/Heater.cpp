@@ -191,21 +191,20 @@ bool Heater::checkAutotuneSafety(std::unique_lock<std::mutex> &lock) {
 void Heater::loopAutotune(std::unique_lock<std::mutex> &lock, uint32_t cycle) {
     simplePid->setMode(SimplePID::Control::manual);
     bool stepApplied = false;
-    long microseconds;
-    long loopInterval = (static_cast<long>(TUNER_OUTPUT_SPAN) - 1L) * 1000L;
+    constexpr uint32_t loopIntervalUs = (static_cast<uint32_t>(TUNER_OUTPUT_SPAN) - 1u) * 1000u;
     while (tuneState == TuneState::Running && !autotuner->isFinished()) {
-        microseconds = micros();
+        const uint32_t cycleStartUs = micros();
         if (!checkAutotuneSafety(lock))
             return;
         ESP_LOGI(LOG_TAG, "Autotuner Cycle: Temperature=%.2f", temperature);
         const uint32_t sampleMs = millis();
-        autotuner->update(temperature, sampleMs / 1000.0f);
+        autotuner->updateMillis(temperature, sampleMs);
         if (autotuner->isFinished())
             break;
         output = autotuner->maxPowerOn ? TUNER_OUTPUT_SPAN : 0.0f;
-        while (tuneState == TuneState::Running && (micros() - microseconds < loopInterval ||
+        while (static_cast<uint32_t>(micros()) - cycleStartUs < loopIntervalUs ||
                               (autotuner->maxPowerOn && !stepApplied &&
-                               static_cast<uint32_t>(millis()) - sampleMs <= HeaterCoordinator::MAX_HANDOVER_MS))) {
+                               static_cast<uint32_t>(millis()) - sampleMs <= HeaterCoordinator::MAX_HANDOVER_MS)) {
             if (!checkAutotuneSafety(lock))
                 return;
             softPwm(TUNER_OUTPUT_SPAN);

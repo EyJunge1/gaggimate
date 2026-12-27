@@ -21,7 +21,6 @@
 #include <peripherals/addons/GearpumpAddon.h>
 #include <vector>
 
-constexpr double PING_TIMEOUT_SECONDS = 20.0;
 constexpr unsigned long LED_HEALTH_CHECK_INTERVAL_MS = 5000;
 constexpr unsigned long TANK_LEVEL_SEND_INTERVAL_MS = 5000;
 
@@ -103,7 +102,7 @@ class GaggiMateController {
     std::vector<ControllerConfig> configs;
 
     String _version;
-    unsigned long lastPingTime = 0;
+    std::atomic<uint32_t> lastPingTime{0};
     unsigned long lastLedHealthCheck = 0;
     unsigned long lastTankLevelSend = 0;
     size_t errorState = ERROR_CODE_NONE;

@@ -30,6 +30,13 @@ void Autotune::reset() {
     Kp = Ki = Kd = Kff = 0.0f;
 }
 
+void Autotune::updateMillis(float temperature, uint32_t nowMs) {
+    if (values.empty())
+        firstSampleMs = nowMs;
+    // Subtract before converting: absolute float seconds lose precision and jump backwards at wrap.
+    update(temperature, (nowMs - firstSampleMs) / 1000.0f);
+}
+
 // Per-sample entry point (temperature + wall-clock time in seconds).
 // Dispatches the state machine through primeBaselineSlope /
 // handlePreReactionSample / handlePostReactionSample / finalizeInflection.
@@ -43,6 +50,16 @@ void Autotune::update(float temperature, float currentTime) {
     }
     // Fit on time since the first sample; absolute uptime squared in float cancels catastrophically.
     currentTime -= timeOrigin;
+
+    // The rolling window holds N samples; each later sample adds exactly one full-history slope.
+    // Bound priming as well as both identification phases, including a stalled clock.
+    if (values.size() + allSlopes.size() >= MAX_SAMPLES || !std::isfinite(currentTime) || currentTime < 0.0f ||
+        currentTime >= MAX_TEST_SECONDS + MAX_WINDOW || (maxPowerOn && currentTime - startPowerOnTime > maxTimeOut_s)) {
+        maxPowerOn = false;
+        timedOut = true;
+        finished = true;
+        return;
+    }
 
     values.push_back(temperature);
     times.push_back(currentTime);
@@ -64,7 +81,7 @@ void Autotune::update(float temperature, float currentTime) {
     allSlopeTimes.push_back(currentTime);
 
     if (!reactionDetected) {
-        handlePreReactionSample(slope, currentTime);
+        handlePreReactionSample(slope);
     } else {
         handlePostReactionSample(slope, currentTime, temperature);
     }
@@ -88,9 +105,7 @@ void Autotune::primeBaselineSlope(float currentTime) {
     startPowerOnTime = currentTime;
 }
 
-void Autotune::handlePreReactionSample(float slope, float currentTime) {
-    // Timeout without sustained motion → abort.
-    const bool timedOutWaiting = (currentTime - startPowerOnTime) > maxTimeOut_s;
+void Autotune::handlePreReactionSample(float slope) {
 
     if (slope > initialSlope + epsilon) {
         currentConfirmations++;
@@ -104,26 +119,12 @@ void Autotune::handlePreReactionSample(float slope, float currentTime) {
         return;
     }
 
-    // Single-sample dip below epsilon resets streak; overall timeout still
-    // governs the phase.
     currentConfirmations = 0;
-    if (timedOutWaiting) {
-        timedOut = true;
-        finished = true;
-    }
 }
 
 void Autotune::handlePostReactionSample(float slope, float currentTime, float temperature) {
     slopes.push_back(slope);
     slopeTimes.push_back(currentTime);
-
-    // Timeout in post-reaction too — some plants (or a frozen sensor) keep
-    // emitting slopes without saturating.
-    if ((currentTime - startPowerOnTime) > maxTimeOut_s) {
-        timedOut = true;
-        finished = true;
-        return;
-    }
 
     // Not enough slope samples for inflection check yet.
     if (slopes.size() < N)
@@ -293,7 +294,7 @@ void Autotune::setupAutotune(unsigned int windowSize, float slopeThreshold, unsi
     setRequiredConfirmations(confirmationCount);
 }
 
-void Autotune::setWindowsize(unsigned int size) { N = size < 2 ? 2 : size; }
+void Autotune::setWindowsize(unsigned int size) { N = std::clamp(size, 2u, MAX_WINDOW); }
 
 void Autotune::setEpsilon(float eps) { epsilon = (eps > 0.0f && std::isfinite(eps)) ? eps : 0.1f; }
 
@@ -301,7 +302,9 @@ void Autotune::setRequiredConfirmations(unsigned int confirmations) {
     requiredConfirmations = confirmations < 2 ? 2 : confirmations;
 }
 
-void Autotune::setTimeOut(float timeOut) { maxTimeOut_s = (timeOut > 0.0f && std::isfinite(timeOut)) ? timeOut : 120.0f; }
+void Autotune::setTimeOut(float timeOut) {
+    maxTimeOut_s = timeOut > 0.0f && std::isfinite(timeOut) ? std::min(timeOut, static_cast<float>(MAX_TEST_SECONDS)) : 120.0f;
+}
 
 bool Autotune::isFinished() const { return finished; }
 float Autotune::getKp() const { return Kp; }
