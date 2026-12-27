@@ -680,6 +680,7 @@ void Controller::loop() {
 
 void Controller::loopLogic() {
     if (isErrorState()) {
+        deactivateGrind();
         loopControl();
         return;
     }
@@ -707,6 +708,8 @@ void Controller::loopLogic() {
                 brewProcess->updateFlow(currentPumpFlow);
                 brewProcess->updateWaterPumped(currentWaterPumped);
             }
+            if (currentProcess->getType() == MODE_GRIND && (!isReady() || !comms.isConnected()))
+                static_cast<GrindProcess *>(currentProcess.get())->finish();
             currentProcess->progress();
             if (!isActiveLocked()) {
                 deactivateLocked(events);
@@ -745,8 +748,6 @@ void Controller::loopLogic() {
 
     unsigned long now = millis();
 
-    if (grindActiveUntil != 0 && now > grindActiveUntil)
-        deactivateGrind();
     if (mode != MODE_STANDBY) {
         const auto action = getLastActionAt();
         if (standbyTimedOut(millis(), action, settings.getStandbyTimeout()) && getLastActionAt() == action)
@@ -852,15 +853,16 @@ void Controller::startProcess(Process *process) {
     dispatchEvents(events);
 }
 
-void Controller::startProcessLocked(std::unique_ptr<Process> process, std::vector<const char *> &events) {
-    if (isActiveLocked() || !isReady()) {
-        return;
+bool Controller::startProcessLocked(std::unique_ptr<Process> process, std::vector<const char *> &events) {
+    if (currentProcess || !isReady()) {
+        return false;
     }
     processCompleted = false;
     this->currentProcess = std::move(process);
     applyConnectionPriority(); // shot started -> tight BLE interval
     events.push_back("controller:process:start");
     updateLastAction();
+    return true;
 }
 
 void Controller::dispatchEvents(const std::vector<const char *> &events) {
@@ -1331,8 +1333,7 @@ void Controller::deactivateLocked(std::vector<const char *> &events) {
         events.push_back("controller:brew:end");
     } else if (lastProcess->getType() == MODE_GRIND) {
         auto *grind = static_cast<GrindProcess *>(lastProcess.get());
-        if (grind->finished == 0)
-            grind->finished = millis();
+        grind->finish();
         events.push_back("controller:grind:end");
     }
     events.push_back("controller:process:end");
@@ -1369,26 +1370,42 @@ void Controller::clearLocked(std::vector<const char *> &events) {
 }
 
 void Controller::activateGrind() {
-    pluginManager->trigger("controller:grind:start");
-    if (isGrindActive())
-        return;
-    clear();
-    const auto grindScaleSource = getGrindScaleSource();
-    if (settings.isVolumetricTarget() && grindScaleSource != VolumetricMeasurementSource::INACTIVE) {
-        {
-            std::lock_guard<std::recursive_mutex> guard(processMutex);
-            currentVolumetricSource = grindScaleSource;
-        }
-        startProcess(new GrindProcess(ProcessTarget::VOLUMETRIC, 0, settings.getTargetGrindVolume(), settings.getGrindDelay()));
-    } else {
-        startProcess(
-            new GrindProcess(ProcessTarget::TIME, settings.getTargetGrindDuration(), settings.getTargetGrindVolume(), 0.0));
+    std::vector<const char *> events;
+    {
+        std::lock_guard<std::recursive_mutex> guard(processMutex);
+        if (currentProcess || !loaded || !comms.isConnected() || !isReady())
+            return;
+        const auto source = getGrindScaleSource();
+        const bool byWeight = settings.isVolumetricTarget() && source != VolumetricMeasurementSource::INACTIVE;
+        const int duration = settings.getTargetGrindDuration();
+        const double volume = settings.getTargetGrindVolume();
+        if (byWeight ? (!std::isfinite(volume) || volume <= 0) : duration <= 0)
+            return;
+        auto grind = std::make_unique<GrindProcess>(byWeight ? ProcessTarget::VOLUMETRIC : ProcessTarget::TIME,
+                                                   byWeight ? 0 : duration, volume, byWeight ? settings.getGrindDelay() : 0.0);
+        if (!startProcessLocked(std::move(grind), events))
+            return;
+        clearLocked(events);
+        processCompleted = false;
+        if (byWeight)
+            currentVolumetricSource = source;
+        events.push_back("controller:grind:start");
     }
+    updateControl();
+    dispatchEvents(events);
 }
 
 void Controller::deactivateGrind() {
-    deactivate();
-    clear();
+    std::vector<const char *> events;
+    {
+        std::lock_guard<std::recursive_mutex> guard(processMutex);
+        if (!currentProcess || currentProcess->getType() != MODE_GRIND)
+            return;
+        deactivateLocked(events);
+        clearLocked(events);
+    }
+    afterDeactivate();
+    dispatchEvents(events);
 }
 
 void Controller::activateStandby() {
