@@ -102,6 +102,13 @@ struct Phase {
         return Target{};
     }
 
+    float targetGrams(float dose) const {
+        const Target target = getVolumetricTarget();
+        if (target.type == TargetType::TARGET_TYPE_RATIO)
+            return dose > 0 ? target.value * dose : 0;
+        return target.value;
+    }
+
     bool hasPumpedTarget() const {
         for (const auto &target : targets) {
             if (target.type == TargetType::TARGET_TYPE_PUMPED && target.value > 0.0f) {
@@ -249,14 +256,9 @@ struct Profile {
     float getTotalVolume() const {
         float volume = 0.0;
         for (const auto &phase : phases) {
-            if (phase.hasVolumetricTarget()) {
-                Target volumetricTarget = phase.getVolumetricTarget();
-                if (volumetricTarget.type == TargetType::TARGET_TYPE_VOLUMETRIC) {
-                    volume = volumetricTarget.value;
-                } else if (volumetricTarget.type == TargetType::TARGET_TYPE_RATIO && dose > 0.0f) {
-                    volume = volumetricTarget.value * dose;
-                }
-            }
+            const float grams = phase.targetGrams(dose);
+            if (grams > 0)
+                volume = grams;
         }
         return volume;
     }
