@@ -21,8 +21,11 @@ static lv_color_t *buf1 = NULL;
 
 /* Display flushing */
 static void disp_flush(lv_disp_drv_t *disp_drv, const lv_area_t *area, lv_color_t *color_p) {
-    static_cast<Display *>(disp_drv->user_data)
-        ->pushColors(area->x1, area->y1, area->x2 + 1, area->y2 + 1, reinterpret_cast<uint16_t *>(color_p));
+    // AMOLED uses one persistent direct buffer. Only the last area completes the frame.
+    if (!disp_drv->direct_mode || lv_disp_flush_is_last(disp_drv)) {
+        static_cast<Display *>(disp_drv->user_data)
+            ->pushColors(area->x1, area->y1, area->x2 + 1, area->y2 + 1, reinterpret_cast<uint16_t *>(color_p));
+    }
     lv_disp_flush_ready(disp_drv);
 }
 
