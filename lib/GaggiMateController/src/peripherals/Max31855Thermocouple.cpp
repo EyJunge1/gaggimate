@@ -12,10 +12,6 @@ Max31855Thermocouple::Max31855Thermocouple(const int csPin, const int misoPin, c
     this->error_callback = error_callback;
 }
 
-float Max31855Thermocouple::read() { return isErrorState() ? 0.0f : temperature; }
-
-bool Max31855Thermocouple::isErrorState() { return temperature <= 0 || errorCount >= MAX31855_MAX_ERRORS; }
-
 void Max31855Thermocouple::setup() {
     // Software SPI on our own pins; starting the hardware bus would claim GPIO11-13, which carry the display UART.
     pinMode(csPin, OUTPUT);
@@ -56,9 +52,13 @@ void Max31855Thermocouple::loop() {
     errorCount += resultBuffer[bufferIndex];
     bufferIndex = (bufferIndex + 1) % MAX31855_ERROR_WINDOW;
 
+    if (temp > 0.0f) {
+        temperature = 0.2f * temp + 0.8f * temperature;
+        lastFreshMs = millis();
+    }
+    publish(temperature, lastFreshMs, errorCount >= MAX31855_MAX_ERRORS);
     if (temp <= 0.0f)
         return;
-    temperature = 0.2f * temp + 0.8f * temperature;
     ESP_LOGV(LOG_TAG, "Updated temperature: %2f\n", temperature);
     callback(temperature);
 }

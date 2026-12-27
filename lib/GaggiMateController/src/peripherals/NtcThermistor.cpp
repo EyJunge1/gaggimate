@@ -10,14 +10,11 @@ NtcThermistor::NtcThermistor(ADSAdc *adc, uint8_t channel, const temperature_err
     : _adc(adc), _channel(channel), taskHandle(nullptr), _timing(timing), _rs(Rs), _vs(Vs), _beta(Beta), _ro(ro),
       error_callback(error_callback) {}
 
-float NtcThermistor::read() { return isErrorState() ? 0.0f : temperature; }
-
-bool NtcThermistor::isErrorState() { return temperature <= 0 || _fault || millis() - _lastFreshMs >= _staleTimeoutMs; }
-
 void NtcThermistor::fail(const char *reason) {
     if (_fault)
         return;
     _fault = true;
+    publish(temperature, _lastFreshMs, true, _staleTimeoutMs);
     ESP_LOGE(LOG_TAG, "NTC channel %u fault: %s (last temperature=%.2f)", _channel, reason, temperature);
     error_callback();
 }
@@ -70,8 +67,10 @@ void NtcThermistor::loop() {
         return;
     }
 
-    if (invalid)
+    if (invalid) {
+        publish(temperature, _lastFreshMs, false, _staleTimeoutMs);
         return;
+    }
     // Initialize from a real reading, not an artificial ramp from zero.
     const float alpha = _timing.alpha(now - _lastFilterMs);
     temperature = _filterInitialized ? alpha * temp + (1.0f - alpha) * temperature : temp;
@@ -81,6 +80,7 @@ void NtcThermistor::loop() {
         fail("maximum safe temperature exceeded");
         return;
     }
+    publish(temperature, _lastFreshMs, false, _staleTimeoutMs);
     ESP_LOGD(LOG_TAG, "Updated temperature: %2f", temperature);
 }
 

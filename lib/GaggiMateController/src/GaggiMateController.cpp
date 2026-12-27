@@ -717,6 +717,7 @@ void GaggiMateController::storeMachineHardware(const gm::MachineHardwareSettings
 
 void GaggiMateController::handleSerialCommand(char c) {
     if (c == 'S') {
+        const auto brew = brewTemperature->snapshot();
         ESP_LOGI("Controller", "");
         ESP_LOGI("Controller", "╔════════════════╗");
         ESP_LOGI("Controller", "║ Status Summary ║");
@@ -724,7 +725,7 @@ void GaggiMateController::handleSerialCommand(char c) {
         ESP_LOGI("Controller", "║");
         ESP_LOGI("Controller", "╠═ Error codes");
         ESP_LOGI("Controller", "║  ├─ Controller Error: %d", errorState);
-        ESP_LOGI("Controller", "║  └─ Thermocouple Error: %d", brewTemperature->isErrorState());
+        ESP_LOGI("Controller", "║  └─ Thermocouple Error: %d", brew.error);
         ESP_LOGI("Controller", "║");
         ESP_LOGI("Controller", "╠═ Readings");
         if (_config.capabilites.pressure) {
@@ -737,7 +738,7 @@ void GaggiMateController::handleSerialCommand(char c) {
             ESP_LOGI("Controller", "║  ├─ Steam Boiler Low: %.2f", waterSense ? waterSense->getState() : false);
             ESP_LOGI("Controller", "║  ├─ Temperature2: %.2f", steamTemperature->read());
         }
-        ESP_LOGI("Controller", "║  └─ Temperature: %.2f", brewTemperature->read());
+        ESP_LOGI("Controller", "║  └─ Temperature: %.2f", brew.value());
         ESP_LOGI("Controller", "║");
         ESP_LOGI("Controller", "╠═ Control");
         if (_config.capabilites.dualBoiler) {

@@ -19,8 +19,6 @@ class NtcThermistor : public TemperatureSensor {
   public:
     NtcThermistor(ADSAdc *adc, uint8_t channel, const temperature_error_callback_t &error_callback, float ro = DEFAULT_RO,
                   float Rs = DEFAULT_RS, float Vs = DEFAULT_VS, float Beta = DEFAULT_BETA, NtcTiming timing = {});
-    float read() override;
-    bool isErrorState() override;
 
     void setup() override;
     void loop();

@@ -39,15 +39,16 @@ void Heater::setupAutotune(int testTimeSec, int windowSize, int heaterWattage) {
 }
 
 void Heater::loop() {
-    if (!sensor->isErrorState() && autotuning) {
+    const auto sample = sensor->snapshot();
+    temperature = sample.value();
+    if (!sample.error && autotuning) {
         loopAutotune();
         return;
     }
 
-    if (sensor->isErrorState() || setpoint <= 0.0f) {
+    if (sample.error || setpoint <= 0.0f) {
         simplePid->setMode(SimplePID::Control::manual);
         requestOutput(false);
-        temperature = sensor->read();
         return;
     }
     simplePid->setMode(SimplePID::Control::automatic);
@@ -99,7 +100,6 @@ void Heater::autotune(int testTimeSec, int windowSize, int heaterWattage) {
 
 void Heater::loopPid() {
     softPwm(TUNER_OUTPUT_SPAN);
-    temperature = sensor->read();
 
     // Calculate and set disturbance feedforward BEFORE PID update
     // Only apply thermal feedforward when Kf>0, valve is open, and water is flowing
@@ -144,7 +144,9 @@ void Heater::loopAutotune() {
         // once — mid-test fault would leave relay stuck at full power for
         // rest of window. Max31855Thermocouple::read() returns 0 on fault;
         // neither overtemp guard nor autotuner state machine detects it.
-        if (sensor->isErrorState()) {
+        const auto sample = sensor->snapshot();
+        temperature = sample.value();
+        if (sample.error) {
             output = 0.0f;
             autotuning = false;
             softPwm(TUNER_OUTPUT_SPAN);
@@ -154,7 +156,6 @@ void Heater::loopAutotune() {
             }
             return;
         }
-        temperature = sensor->read();
         output = 0.0f;
         if (autotuner->maxPowerOn) {
             output = TUNER_OUTPUT_SPAN;
