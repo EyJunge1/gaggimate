@@ -2,6 +2,7 @@
 #define BREWPROCESS_H
 
 #include <algorithm>
+#include <utility>
 #include <display/core/constants.h>
 #include <display/core/predictive.h>
 #include <display/core/process/Process.h>
@@ -31,8 +32,8 @@ class BrewProcess : public Process {
     VolumetricRateCalculator volumetricRateCalculator{PREDICTIVE_TIME};
 
     explicit BrewProcess(Profile profile, ProcessTarget target, double brewDelay = 0.0)
-        : profile(profile), target(target), brewDelay(brewDelay) {
-        currentPhase = profile.phases.at(phaseIndex);
+        : profile(std::move(profile)), target(target), brewDelay(brewDelay) {
+        currentPhase = this->profile.phases.at(phaseIndex);
         processStarted = millis();
         currentPhaseStarted = millis();
         phaseStartPressure = currentPhase.transition.adaptive ? currentPressure : 0;
@@ -90,6 +91,8 @@ class BrewProcess : public Process {
     double getBrewVolume() const { return profile.getTotalVolume(); }
 
     double getNewDelayTime() {
+        if (lastExitReason == PhaseExitReason::ABORTED)
+            return -1;
         double newDelay = brewDelay + volumetricRateCalculator.getOvershootAdjustMillis(getBrewVolume(), currentVolume);
         if (newDelay <= 0.0 || newDelay >= PREDICTIVE_TIME) {
             return -1;
@@ -142,17 +145,25 @@ class BrewProcess : public Process {
         return profile.temperature;
     }
 
+    void finish(PhaseExitReason reason, unsigned long now) {
+        if (processPhase == ProcessPhase::FINISHED)
+            return;
+        processPhase = ProcessPhase::FINISHED;
+        lastExitReason = reason;
+        finished = now;
+    }
+
     void progress() override {
         // Progress should be called around every 100ms, as defined in PROGRESS_INTERVAL, while the Process is active
         PhaseExitReason reason;
-        while ((reason = currentPhaseExitReason()) != PhaseExitReason::NONE && processPhase == ProcessPhase::RUNNING) {
+        while (isActive() && (reason = currentPhaseExitReason()) != PhaseExitReason::NONE) {
             previousPhaseFinished = millis();
             lastExitReason = reason; // record why this phase ended for the shot history transition
             releaseRequested = false;
             if (phaseIndex + 1 < profile.phases.size()) {
                 phaseStartedPumped = waterPumped;
                 phaseIndex++;
-                Phase nextPhase = profile.phases.at(phaseIndex);
+                const Phase &nextPhase = profile.phases.at(phaseIndex);
                 phaseStartVolume = currentVolume;
                 phaseStartPressure = nextPhase.transition.adaptive ? currentPressure : getPumpPressure();
                 phaseStartFlow = nextPhase.transition.adaptive ? currentFlow : getPumpFlow();
@@ -160,8 +171,7 @@ class BrewProcess : public Process {
                 currentPhaseStarted = millis();
                 computeEffectiveTargetsForCurrentPhase();
             } else {
-                processPhase = ProcessPhase::FINISHED;
-                finished = millis();
+                finish(reason, previousPhaseFinished);
             }
         }
     }
@@ -253,7 +263,7 @@ class BrewProcess : public Process {
         if (currentPhase.transition.target == TransitionTarget::VOLUMETRIC && target == ProcessTarget::VOLUMETRIC) {
             endValue = currentPhase.transition.duration;
             if (endValue <= 0.0f && currentPhase.hasVolumetricTarget()) {
-                endValue = currentPhase.getVolumetricTarget().value - phaseStartVolume;
+                endValue = currentPhase.targetGrams(profile.dose) - phaseStartVolume;
             }
             startValue = max(0.0, currentVolume - phaseStartVolume);
         }

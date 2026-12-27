@@ -1321,8 +1321,7 @@ void Controller::deactivateLocked(std::vector<const char *> &events) {
     // A process that was stopped by hand or ran out on time never stamped its own end; status reads elapsed time from it.
     if (lastProcess->getType() == MODE_BREW) {
         auto *brew = static_cast<BrewProcess *>(lastProcess.get());
-        if (brew->finished == 0)
-            brew->finished = millis();
+        brew->finish(PhaseExitReason::ABORTED, millis());
         utility = brew->isUtility();
         if (!utility)
             flushPending = true; // a shot leaves grounds behind, a flush does not
