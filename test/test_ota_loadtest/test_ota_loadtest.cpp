@@ -4,7 +4,6 @@
 #include <unity.h>
 
 #include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -63,8 +62,9 @@ static bool httpGet(const std::string &url, std::string &body, int *statusOut = 
     while ((n = transport.read(buf, sizeof(buf))) > 0) {
         body.append(reinterpret_cast<char *>(buf), static_cast<size_t>(n));
     }
+    bool complete = status == 200 && n == 0 && transport.isComplete();
     transport.end();
-    return true;
+    return complete;
 }
 
 static void control(const std::string &path) {
@@ -195,22 +195,23 @@ void test_large_asset_with_throttle_and_drops() {
     printf("big asset: %d attempts, %d restarts\n", d.attempts, d.restarts);
 }
 
-void test_asset_swap_mid_download_yields_new_version() {
-    REQUIRE_SERVER();
-    control("/control/reset?seed=3");
-    const int before = controlInt("/control/version/display-firmware.bin", "version");
+static bool downloadWithSwap(Download &d, const std::string &url) {
     PosixHttpTransport transport(1000);
     TestEnv env;
-    Download d;
-    std::atomic<bool> swapped{false};
-    std::atomic<bool> relaxOk{false};
+    bool swapped = false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(15);
     DownloadSink sink;
     sink.write = [&](const uint8_t *data, size_t len) {
+        if (std::chrono::steady_clock::now() >= deadline) {
+            return false;
+        }
         d.data.insert(d.data.end(), data, data + len);
         if (!swapped && d.data.size() > 300000) {
-            swapped = true;
-            control("/control/swap/display-firmware.bin");
-            return true;
+            // The server already chose the current response's drop point. Reset before retrying.
+            std::string body;
+            swapped = httpGet(baseUrl() + "/control/swap/display-firmware.bin", body) &&
+                      httpGet(baseUrl() + "/control/reset?seed=3", body);
+            return swapped;
         }
         return true;
     };
@@ -219,23 +220,31 @@ void test_asset_swap_mid_download_yields_new_version() {
         d.data.clear();
         return true;
     };
-    // Force the first attempt to end after the swap by dropping every response at a random point.
-    control("/control/reset?seed=3&drop=1.0");
-    ResumableDownloader downloader(transport, env, releaseUrl("display-firmware.bin"), sink);
-    // Only the first attempt should drop; switch chaos off again once the swap happened.
-    std::thread relax([&]() {
-        while (!swapped) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        }
-        std::string body;
-        relaxOk = httpGet(baseUrl() + "/control/reset?seed=3", body); // no Unity asserts off the main thread
-    });
+    ResumableDownloader downloader(transport, env, url, sink);
     bool ok = downloader.run();
-    relax.join();
-    TEST_ASSERT_TRUE_MESSAGE(relaxOk, "relax control request failed");
-    TEST_ASSERT_TRUE(ok);
     d.etag = downloader.etag();
     d.attempts = downloader.attempts();
+    return ok && swapped && std::chrono::steady_clock::now() < deadline;
+}
+
+void test_control_and_early_failure() {
+    REQUIRE_SERVER();
+    std::string body;
+    TEST_ASSERT_FALSE(httpGet(baseUrl() + "/control/error", body));
+    TEST_ASSERT_FALSE(httpGet(baseUrl() + "/control/truncated", body));
+    Download d;
+    auto start = std::chrono::steady_clock::now();
+    TEST_ASSERT_FALSE(downloadWithSwap(d, baseUrl() + "/missing"));
+    TEST_ASSERT_TRUE(d.data.empty());
+    TEST_ASSERT_TRUE(std::chrono::steady_clock::now() - start < std::chrono::seconds(3));
+}
+
+void test_asset_swap_mid_download_yields_new_version() {
+    REQUIRE_SERVER();
+    control("/control/reset?seed=3&drop=1.0");
+    const int before = controlInt("/control/version/display-firmware.bin", "version");
+    Download d;
+    TEST_ASSERT_TRUE(downloadWithSwap(d, releaseUrl("display-firmware.bin")));
     TEST_ASSERT_TRUE(d.attempts >= 2);
     TEST_ASSERT_EQUAL(before + 1, controlInt("/control/version/display-firmware.bin", "version"));
     TEST_ASSERT_TRUE_MESSAGE(d.restarts >= 1, "If-Range mismatch must restart from zero");
@@ -299,6 +308,7 @@ void test_permanent_failure_gives_up() {
 
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_control_and_early_failure);
     RUN_TEST(test_clean_downloads_take_one_attempt);
     RUN_TEST(test_chaos_load);
     RUN_TEST(test_large_asset_with_throttle_and_drops);

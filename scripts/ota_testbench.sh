@@ -1,21 +1,29 @@
 #!/usr/bin/env bash
-# OTA download test bench: unit tests against a scripted fake server plus a socket-level chaos load test.
-# Usage: scripts/ota_testbench.sh [extra pio test args]   (env: OTA_CHAOS_PORT, OTA_CHAOS_SEED, OTA_LOAD_ITERATIONS)
+# Usage: scripts/ota_testbench.sh [extra pio test args] (OTA_CHAOS_PORT, OTA_CHAOS_SEED, OTA_LOAD_ITERATIONS)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-PORT="${OTA_CHAOS_PORT:-8765}"
-SEED="${OTA_CHAOS_SEED:-1}"
+ready=$(mktemp)
+python3 test/ota_common/chaos_server.py --port "${OTA_CHAOS_PORT:-0}" --seed "${OTA_CHAOS_SEED:-1}" --port-file "$ready" &
+server_pid=$!
+cleanup() {
+    kill "$server_pid" 2>/dev/null || true
+    wait "$server_pid" || true
+    rm -f "$ready"
+}
+trap cleanup EXIT
 
-python3 test/ota_common/chaos_server.py --port "$PORT" --seed "$SEED" &
-SERVER_PID=$!
-trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
-
-for _ in $(seq 1 50); do
-    if python3 -c "import urllib.request,sys; urllib.request.urlopen('http://127.0.0.1:$PORT/control/ping', timeout=1)" 2>/dev/null; then
-        break
+# Only our child writes this file, and only after binding the socket.
+for _ in {1..50}; do
+    kill -0 "$server_pid" 2>/dev/null || break
+    if read -r port < "$ready"; then
+        url="http://127.0.0.1:$port"
+        if python3 -c 'import sys, urllib.request; sys.exit(urllib.request.urlopen(sys.argv[1], timeout=0.5).read() != b"ok")' "$url/control/ping" && kill -0 "$server_pid"; then
+            OTA_CHAOS_URL="$url" pio test -e native -f "test_ota_*" "$@"
+            exit 0
+        fi
     fi
-    sleep 0.2
+    sleep 0.1
 done
-
-OTA_CHAOS_URL="http://127.0.0.1:$PORT" pio test -e native -f "test_ota_*" "$@"
+echo 'Chaos server failed to start' >&2
+exit 1
