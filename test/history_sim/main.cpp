@@ -177,6 +177,41 @@ struct HistoryRegression {
         rebuild("completed");
         assert(indexBytes() == bytes);
     }
+    void cleanupTests() {
+        JsonDocument request, response;
+        request["tp"] = "req:history:delete";
+        request["id"] = "000010";
+        FS::failRenameFrom = "/h/.index.tmp";
+        history.handleRequest(request, response);
+        assert(!response["error"].isNull() && LittleFS.exists("/h/000010.slog"));
+        FS::failRenameFrom = nullptr;
+        response.clear();
+        history.handleRequest(request, response);
+        assert(response["msg"] == "Ok" && !save(10, "35", 5));
+        assert(!LittleFS.exists("/h/000010.json") && !LittleFS.exists("/h/10.json"));
+        for (auto path : {"/h/000010.json", "/h/10.json", "/h/10.json.bak", "/h/other.json"})
+            LittleFS.open(path, FILE_WRITE).close();
+        rebuild("completed");
+        assert(!LittleFS.exists("/h/000010.json") && !LittleFS.exists("/h/10.json") && !LittleFS.exists("/h/10.json.bak"));
+        assert(LittleFS.exists("/h/other.json") && LittleFS.exists("/h/000011.json"));
+        start(91);
+        unsigned id = history.activeId;
+        assert(save(id, "16", 2));
+        history.shotStart = millis();
+        stop();
+        history.record();
+        assert(!save(id, "22", 1) && !LittleFS.exists("/h/000012.json"));
+        LittleFS.open("/h/1234.json", FILE_WRITE).close();
+        FS::lowSpace = true;
+        start(92);
+        stop();
+        history.record();
+        FS::lowSpace = false;
+        assert(!LittleFS.exists("/h/1234.json") && !LittleFS.exists("/h/000011.json"));
+        assert(!LittleFS.exists("/h/000000.slog") && LittleFS.exists("/h/000012.slog"));
+        ShotIndexEntry recent[2]{};
+        assert(history.readRecentEntries(recent, 2) == 1 && recent[0].id == id);
+    }
     void benchmark() {
         ShotLogHeader log{};
         log.magic = SHOT_LOG_MAGIC;
@@ -189,6 +224,10 @@ struct HistoryRegression {
                 snprintf(path, sizeof(path), "/h/%06u.slog", id++);
                 auto file = LittleFS.open(path, FILE_WRITE);
                 assert(file.write(reinterpret_cast<uint8_t *>(&log), sizeof(log)) == sizeof(log));
+            }
+            if (count == 100) {
+                auto duplicate = LittleFS.open("/h/1.slog", FILE_WRITE);
+                assert(duplicate.write(reinterpret_cast<uint8_t *>(&log), sizeof(log)) == sizeof(log));
             }
             File::indexReads = File::indexWrites = File::indexSeeks = 0;
             rebuild("completed");
@@ -249,11 +288,15 @@ struct HistoryRegression {
         indexTests();
         writeTests();
         notesTests();
+        cleanupTests();
         assert(!history.startAsyncDeleteAll());
         assert(history.startAsyncRebuild());
         history.runMaintenance();
         assert(!LittleFS.exists("/h/000003.slog"));
         benchmark();
+        size_t deleted = 0;
+        assert(history.deleteAllHistory(deleted) && deleted == 1001);
+        assert(indexBytes().size() == sizeof(ShotIndexHeader) && !save(999, "42", 3));
     }
 };
 

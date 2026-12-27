@@ -12,6 +12,7 @@
 #include <display/models/shot_log_format.h>
 #include <display/util/FsUtil.h>
 #include <display/util/PsramAllocator.h>
+#include <vector>
 
 namespace {
 constexpr float TEMP_SCALE = 10.0f;
@@ -418,7 +419,7 @@ void ShotHistoryPlugin::finish(unsigned long at) {
         unsigned long duration = header.durationMs;
         if (duration <= 7500) { // Exclude failed shots and flushes
             fs->remove(RECORDING);
-            removeIfPresent(*fs, notesPath(currentId.toInt()));
+            removeNotes(currentId.toInt());
         } else {
             controller->getSettings().setHistoryIndex(currentId.toInt() + 1);
 
@@ -689,52 +690,81 @@ uint16_t ShotHistoryPlugin::getSystemInfo() {
     return systemInfo;
 }
 
-void ShotHistoryPlugin::cleanupHistory() {
-    size_t freeSpace = getFreeSpace();
-    if (freeSpace > MIN_FREE_SPACE_BYTES) {
-        return; // Enough space, nothing to do
-    }
-
-    // Collect and sort .slog files to find the oldest
+// Keep only numeric IDs while enumerating. Never mutate the directory under its iterator.
+bool ShotHistoryPlugin::scanHistory(std::vector<uint32_t> &ids, bool rebuilding) {
     File directory = fs->open("/h");
-    std::vector<String> slogFiles;
-    String filename = directory.getNextFileName();
-    while (filename != "") {
-        if (filename.endsWith(".slog") && !fs_util::isHiddenPath(filename)) {
-            slogFiles.push_back(filename);
-        }
-        filename = directory.getNextFileName();
+    if (!directory || !directory.isDirectory())
+        return false;
+    bool dir = false;
+    for (String path = directory.getNextFileName(&dir); !path.isEmpty(); path = directory.getNextFileName(&dir)) {
+        if (rebuilding && recorderBusy)
+            return false;
+        if (dir || fs_util::isHiddenPath(path))
+            continue;
+        if (!path.startsWith("/"))
+            path = "/h/" + path;
+        const int start = path.lastIndexOf('/') + 1;
+        uint32_t id;
+        const int dot = path.indexOf('.', start);
+        if (dot <= start || !parseId(path.substring(start, dot), id))
+            continue;
+        // IDs fit in 31 bits. Sort each log immediately before its notes.
+        if (path == logPath(id) || path == legacyLogPath(id))
+            ids.push_back(id << 1);
+        else if (path == notesPath(id) || path == legacyNotesPath(id) || path == notesPath(id) + ".bak" ||
+                 path == legacyNotesPath(id) + ".bak")
+            ids.push_back((id << 1) | 1u);
     }
     directory.close();
-
-    if (slogFiles.empty()) {
-        return;
-    }
-
-    sort(slogFiles.begin(), slogFiles.end(), [](const String &a, const String &b) { return a < b; });
-
-    // Remove oldest files one at a time until we have enough free space
-    size_t removed = 0;
-    for (size_t i = 0; i < slogFiles.size() && getFreeSpace() <= MIN_FREE_SPACE_BYTES; i++) {
-        String fname = slogFiles[i];
-        int start = fname.lastIndexOf('/') + 1;
-        int end = fname.lastIndexOf('.');
-        if (end > start) {
-            uint32_t shotId = fname.substring(start, end).toInt();
-            ShotIndexEntry change{};
-            change.id = shotId;
-            if (shotId == currentId.toInt() || !editIndex(Edit::Delete, change))
-                continue;
-            fs->remove(notesPath(shotId));
-            fs->remove(legacyNotesPath(shotId));
+    std::sort(ids.begin(), ids.end());
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+    size_t kept = 0;
+    for (uint32_t key : ids) {
+        if (rebuilding && recorderBusy)
+            return false;
+        const uint32_t id = key >> 1;
+        if (!(key & 1u)) {
+            ids[kept++] = id;
+        } else if ((!kept || ids[kept - 1] != id) && activeId != static_cast<int>(id)) {
+            // A partial directory listing must not turn a live note into an orphan.
+            if (fs->exists(logPath(id)) || fs->exists(legacyLogPath(id)) || !removeNotes(id))
+                return false;
         }
-
-        fs->remove(fname);
-        removed++;
     }
+    ids.resize(kept);
+    return true;
+}
 
-    if (removed > 0) {
-        ESP_LOGI("ShotHistoryPlugin", "Cleaned up %u old shots (free space: %u bytes)", removed, getFreeSpace());
+bool ShotHistoryPlugin::removeNotes(uint32_t id) {
+    const String path = notesPath(id), legacy = legacyNotesPath(id);
+    return removeIfPresent(*fs, path + ".bak") && removeIfPresent(*fs, legacy + ".bak") && removeIfPresent(*fs, path) &&
+           removeIfPresent(*fs, legacy);
+}
+
+bool ShotHistoryPlugin::deleteShot(uint32_t id) {
+    if (activeId == static_cast<int>(id))
+        return false;
+    ShotIndexEntry change{};
+    change.id = id;
+    // Do not destroy the source log if the index cannot be updated.
+    if (!editIndex(Edit::Delete, change))
+        return false;
+    return removeIfPresent(*fs, logPath(id)) && removeIfPresent(*fs, legacyLogPath(id)) && removeNotes(id);
+}
+
+void ShotHistoryPlugin::cleanupHistory() {
+    if (getFreeSpace() > MIN_FREE_SPACE_BYTES)
+        return;
+    std::vector<uint32_t> ids;
+    if (!scanHistory(ids, false))
+        return;
+    for (uint32_t id : ids) {
+        if (getFreeSpace() > MIN_FREE_SPACE_BYTES)
+            break;
+        if (id != static_cast<uint32_t>(currentId.toInt()) && !deleteShot(id)) {
+            ESP_LOGE("ShotHistoryPlugin", "Cleanup failed for %u", id);
+            break;
+        }
     }
 }
 
@@ -769,11 +799,7 @@ void ShotHistoryPlugin::handleRequest(JsonDocument &request, JsonDocument &respo
         }
     }
     if (type == "req:history:delete") {
-        ShotIndexEntry change{};
-        change.id = shotId;
-        if (activeId == static_cast<int>(shotId) || !removeIfPresent(*fs, logPath(shotId)) ||
-            !removeIfPresent(*fs, notesPath(shotId)) || !removeIfPresent(*fs, legacyNotesPath(shotId)) ||
-            !editIndex(Edit::Delete, change))
+        if (!deleteShot(shotId))
             response["error"] = "Delete failed";
         else
             response["msg"] = "Ok";
@@ -866,7 +892,7 @@ String ShotHistoryPlugin::resolveNotesPath(uint32_t id) {
     const String path = notesPath(id), legacy = legacyNotesPath(id);
     if (legacy != path && (fs->exists(legacy) || fs->exists(legacy + ".bak"))) {
         // The unpadded file was authoritative in older web UIs.
-        if (fs->exists(path) || !fs->rename(legacy, path))
+        if (!recover(*fs, legacy, legacy + ".bak") || fs->exists(path) || !fs->rename(legacy, path))
             return legacy;
     }
     return path;
@@ -908,7 +934,7 @@ void ShotHistoryPlugin::discardRecording() {
     currentFile.close();
     isFileOpen = recording = extendedRecording = false;
     fs->remove(RECORDING);
-    removeIfPresent(*fs, notesPath(activeId));
+    removeNotes(activeId);
     activeId = -1;
 }
 
@@ -989,54 +1015,42 @@ bool ShotHistoryPlugin::deleteAllHistory(size_t &deleted) {
     if (recorderBusy)
         return false;
     deleted = 0;
-    File directory = fs->open("/h");
-    if (!directory || !directory.isDirectory()) {
-        ESP_LOGE("ShotHistoryPlugin", "Failed to open the history directory");
+    if (!fs->exists("/h") && !fs->mkdir("/h"))
         return false;
-    }
-    // Collect first: removing entries while iterating a directory can skip files
-    std::vector<String> shotFiles;
-    File file = directory.openNextFile();
-    while (file) {
-        auto name = String(file.name());
-        file.close();
-        // file.name() is a bare name on some filesystems and a full path on others
-        String path = name.startsWith("/") ? name : "/h/" + name;
-        if (path.endsWith(".slog") || path.endsWith(".json")) {
-            shotFiles.push_back(path);
+    for (;;) {
+        File directory = fs->open("/h");
+        if (!directory || !directory.isDirectory())
+            break;
+        String batch[16];
+        size_t count = 0;
+        bool dir = false;
+        while (count < 16) {
+            String path = directory.getNextFileName(&dir);
+            if (path.isEmpty())
+                break;
+            if (!dir && (path.endsWith(".slog") || path.endsWith(".json") || path.endsWith(".json.bak")))
+                batch[count++] = path.startsWith("/") ? path : "/h/" + path;
         }
-        file = directory.openNextFile();
-    }
-    directory.close();
-
-    // Reset the index first so a shot finishing meanwhile lands in the new one; the id counter stays monotonic
-    if (!resetIndex()) {
-        ESP_LOGE("ShotHistoryPlugin", "Failed to reset the history index, nothing deleted");
-        return false;
-    }
-
-    size_t failed = 0;
-    for (const String &path : shotFiles) {
-        if (fs->remove(path)) {
-            deleted++;
-        } else {
-            failed++;
+        directory.close();
+        if (!deleted && !resetIndex())
+            return false;
+        if (!count)
+            return true;
+        size_t i = 0;
+        for (; i < count; ++i) {
+            if (!fs->remove(batch[i]))
+                break;
+            ++deleted;
         }
-        // Let equal-priority tasks (shot recorder, main loop) run during a long delete
-        if ((deleted + failed) % 16 == 0) {
-            vTaskDelay(1);
-        }
+        if (i != count)
+            break;
+        vTaskDelay(1);
     }
-
-    if (failed > 0) {
-        ESP_LOGE("ShotHistoryPlugin", "Failed to remove %zu history files (%zu removed)", failed, deleted);
-        // Re-index what is left so the surviving shots stay visible
-        int total = 0, current = 0;
-        buildIndex(total, current);
-        return false;
-    }
-    ESP_LOGI("ShotHistoryPlugin", "Deleted all shot history (%zu files)", deleted);
-    return true;
+    // A failed remove must not cause an endless rescan of the same batch.
+    int total = 0, current = 0;
+    if (!buildIndex(total, current))
+        ESP_LOGE("ShotHistoryPlugin", "Could not re-index remaining shots");
+    return false;
 }
 
 const char *ShotHistoryPlugin::startAsyncDeleteAll() { return schedule(Job::DeleteAll); }
@@ -1145,23 +1159,9 @@ void ShotHistoryPlugin::rebuildIndex() {
 bool ShotHistoryPlugin::buildIndex(int &total, int &current) {
     if (recorderBusy || (!fs->exists("/h") && !fs->mkdir("/h")))
         return false;
-    File directory = fs->open("/h");
-    if (!directory || !directory.isDirectory())
-        return false;
     std::vector<uint32_t> ids;
-    bool dir = false;
-    for (String path = directory.getNextFileName(&dir); !path.isEmpty(); path = directory.getNextFileName(&dir)) {
-        if (recorderBusy)
-            return false;
-        if (dir || !path.endsWith(".slog") || fs_util::isHiddenPath(path))
-            continue;
-        uint32_t id;
-        if (parseId(path.substring(path.lastIndexOf('/') + 1, path.lastIndexOf('.')), id))
-            ids.push_back(id);
-    }
-    directory.close();
-    std::sort(ids.begin(), ids.end());
-    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+    if (!scanHistory(ids, true))
+        return false;
     total = ids.size();
     progress("started", total, 0);
     Candidate next(*fs, TEMP);
@@ -1173,7 +1173,7 @@ bool ShotHistoryPlugin::buildIndex(int &total, int &current) {
             return false;
         String path = logPath(shotId);
         if (!fs->exists(path))
-            path = "/h/" + String(shotId) + ".slog";
+            path = legacyLogPath(shotId);
         File shotFile = fs->open(path);
         ShotLogHeader shotHeader{};
         if (!readLogHeader(shotFile, shotHeader))

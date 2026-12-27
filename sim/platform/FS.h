@@ -142,7 +142,15 @@ class FS {
     bool rename(const char *from, const char *to);
     bool rename(const String &from, const String &to) { return rename(from.c_str(), to.c_str()); }
     size_t totalBytes() { return 16u * 1024u * 1024u; }
-    size_t usedBytes() { return 1u * 1024u * 1024u; }
+#ifdef HISTORY_TEST
+    inline static bool lowSpace = false;
+#endif
+    size_t usedBytes() {
+#ifdef HISTORY_TEST
+        if (lowSpace) return totalBytes() - 1024;
+#endif
+        return 1u * 1024u * 1024u;
+    }
 
   protected:
     std::string _root; // host directory backing this filesystem

@@ -9,6 +9,7 @@
 #include <display/core/utils.h>
 #include <display/models/shot_log_format.h>
 #include <mutex>
+#include <vector>
 
 constexpr size_t SHOT_HISTORY_INTERVAL = 100;
 constexpr size_t MIN_FREE_SPACE_BYTES = 500 * 1024;         // 500 KB reserved free space
@@ -81,6 +82,9 @@ class ShotHistoryPlugin : public Plugin {
     void endRecording(const Command &cmd);
     void finish(unsigned long at);
     uint16_t getSystemInfo();
+    bool scanHistory(std::vector<uint32_t> &ids, bool rebuilding);
+    bool removeNotes(uint32_t id);
+    bool deleteShot(uint32_t id);
     void cleanupHistory();
     size_t getFreeSpace();
 
