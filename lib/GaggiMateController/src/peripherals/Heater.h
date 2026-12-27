@@ -59,6 +59,7 @@ class Heater {
     float calculateSafetyScaling(float tempError);
     TemperatureSensor *sensor;
     uint8_t heaterPin;
+    std::atomic<bool> relayOn{false};
     xTaskHandle taskHandle;
     std::unique_ptr<SimplePID> simplePid;
     std::unique_ptr<Autotune> autotuner;
