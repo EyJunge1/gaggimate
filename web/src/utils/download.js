@@ -1,3 +1,4 @@
+import { t } from '@lingui/core/macro';
 import { isApp } from '../app/platform.js';
 
 function anchorDownload(blob, filename) {
@@ -19,13 +20,8 @@ function anchorDownload(blob, filename) {
 
 // In the native app the share sheet replaces downloads; older app builds without the plugins fall back.
 async function appDownload(files) {
-  try {
-    const { shareFiles } = await import('../app/shareFiles.js');
-    if (await shareFiles(files)) return;
-  } catch (err) {
-    console.error('Sharing export failed', err);
-    return;
-  }
+  const { shareFiles } = await import('../app/shareFiles.js');
+  if (await shareFiles(files)) return;
   files.forEach(({ blob, filename }) => anchorDownload(blob, filename));
 }
 
@@ -49,9 +45,14 @@ export async function downloadJsonQueue(files, delayMs = 500) {
     return;
   }
   for (const [index, file] of files.entries()) {
-    downloadJson(file.json, file.filename);
+    await downloadJson(file.json, file.filename);
     if (index < files.length - 1) {
       await new Promise(resolve => setTimeout(resolve, delayMs));
     }
   }
+}
+
+export function reportDownloadError(error) {
+  const message = error?.message || String(error);
+  alert(t`Export failed: ${message}`);
 }

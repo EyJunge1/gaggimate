@@ -34,7 +34,7 @@ import { memo } from 'preact/compat';
 import { Spinner } from '../../components/Spinner.jsx';
 import Card from '../../components/Card.jsx';
 import { parseProfile } from './utils.js';
-import { downloadJson } from '../../utils/download.js';
+import { downloadJson, reportDownloadError } from '../../utils/download.js';
 import { exportProfileImage, importProfileImage } from '../../utils/profileImage.js';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { faStar } from '@fortawesome/free-solid-svg-icons/faStar';
@@ -148,7 +148,7 @@ function ProfileCard({
     delete download.selected;
     delete download.favorite;
 
-    downloadJson(download, `profile-${data.id}.json`);
+    await downloadJson(download, `profile-${data.id}.json`).catch(reportDownloadError);
   }, [data]);
   const statsHref = buildStatisticsProfileHref({ source: 'gaggimate', profileName: data.label });
 
@@ -1053,7 +1053,7 @@ export function ProfileList() {
       exportedProfiles.push(ep);
     }
 
-    downloadJson(exportedProfiles, 'profiles.json');
+    await downloadJson(exportedProfiles, 'profiles.json').catch(reportDownloadError);
   }, [profiles]);
 
   const onUpload = function (evt) {

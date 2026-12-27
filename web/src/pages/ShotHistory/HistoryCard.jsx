@@ -1,7 +1,7 @@
 import Card from '../../components/Card.jsx';
 import { useCallback, useState, useContext } from 'preact/hooks';
 import { HistoryChart } from './HistoryChart.jsx';
-import { downloadJson } from '../../utils/download.js';
+import { downloadJson, reportDownloadError } from '../../utils/download.js';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { faFileExport } from '@fortawesome/free-solid-svg-icons/faFileExport';
 import { faTrashCan } from '@fortawesome/free-solid-svg-icons/faTrashCan';
@@ -33,10 +33,11 @@ export default function HistoryCard({ shot, onDelete, onLoad, onNotesChanged }) 
 
   const date = new Date(shot.timestamp * 1000);
 
-  const onExport = useCallback(() => {
+  const onExport = useCallback(async () => {
     if (!shot.loaded) return; // Only export loaded data
-    // Fire-and-forget: downloadJson logs its own failures and never rejects
-    void downloadJson(toExportShot(shot, shotNotes), `shot-${shot.id}.json`);
+    await downloadJson(toExportShot(shot, shotNotes), `shot-${shot.id}.json`).catch(
+      reportDownloadError,
+    );
   }, [shot, shotNotes]);
 
   const handleNotesLoaded = useCallback(notes => {

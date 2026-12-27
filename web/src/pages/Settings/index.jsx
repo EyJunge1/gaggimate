@@ -19,7 +19,7 @@ import {
   setDashboardLayout,
   setClock24h,
 } from '../../utils/dashboardManager.js';
-import { downloadJson } from '../../utils/download.js';
+import { downloadJson, reportDownloadError } from '../../utils/download.js';
 import { validateTankCalibration } from '../../utils/waterLevel.js';
 import { getStoredTheme, handleThemeChange } from '../../utils/themeManager.js';
 
@@ -441,11 +441,11 @@ export function Settings() {
     ],
   );
 
-  const onExport = useCallback(() => {
+  const onExport = useCallback(async () => {
     const autowakeupSchedulesStr = serializeAutoWakeupSchedules(autowakeupSchedules);
     const exported = { ...formData, autowakeupSchedules: autowakeupSchedulesStr };
     READ_ONLY_KEYS.forEach(key => delete exported[key]);
-    downloadJson(exported, 'settings.json');
+    await downloadJson(exported, 'settings.json').catch(reportDownloadError);
   }, [formData, autowakeupSchedules]);
 
   const onUpload = async evt => {
