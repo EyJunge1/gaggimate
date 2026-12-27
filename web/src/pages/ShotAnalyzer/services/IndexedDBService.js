@@ -9,7 +9,46 @@ import { t } from '@lingui/core/macro';
 import { openDB } from 'idb';
 
 const DB_NAME = 'gaggimate-analyzer';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
+
+// The original shots store is keyed by name. Keep that key for existing pins and notes,
+// but expose the original filename separately for imports with a generated storage key.
+function restoreShot(shot) {
+  const { displayName, ...stored } = shot;
+  return {
+    ...stored,
+    name: displayName || shot.name,
+    storageKey: shot.storageKey || shot.name,
+    source: 'browser',
+  };
+}
+
+function shotMetadata(shot) {
+  const metadata = {};
+  for (const field of [
+    'storageKey',
+    'source',
+    'id',
+    'name',
+    'label',
+    'title',
+    'fileName',
+    'exportName',
+    'profile',
+    'profileName',
+    'profileId',
+    'timestamp',
+    'shotDate',
+    'uploadedAt',
+    'duration',
+    'volume',
+    'rating',
+    'incomplete',
+  ]) {
+    if (Object.hasOwn(shot, field)) metadata[field] = shot[field];
+  }
+  return metadata;
+}
 
 function normalizeStoredProfile(profile = {}) {
   const label = String(
@@ -42,6 +81,15 @@ class IndexedDBService {
       async upgrade(db, oldVersion, newVersion, transaction) {
         if (!db.objectStoreNames.contains('shots')) {
           db.createObjectStore('shots', { keyPath: 'name' });
+        }
+        if (oldVersion < 4) {
+          const metadata = db.createObjectStore('shotMetadata', { keyPath: 'storageKey' });
+          // Backfill one record at a time; never materialize the entire sample history.
+          let cursor = await transaction.objectStore('shots').openCursor();
+          while (cursor) {
+            await metadata.put(shotMetadata(restoreShot(cursor.value)));
+            cursor = await cursor.continue();
+          }
         }
         if (!db.objectStoreNames.contains('profiles')) {
           db.createObjectStore('profiles', { keyPath: 'label' });
@@ -84,30 +132,26 @@ class IndexedDBService {
     // Add source tag and storage timestamp
     const shotWithMeta = {
       ...shot,
-      name: storageKey,
+      name: shot.name || storageKey,
       storageKey,
       source: 'browser',
       uploadedAt: Date.now(),
     };
 
-    await db.put('shots', shotWithMeta);
+    const tx = db.transaction(['shots', 'shotMetadata'], 'readwrite');
+    await Promise.all([
+      tx
+        .objectStore('shots')
+        .put({ ...shotWithMeta, name: storageKey, displayName: shotWithMeta.name }),
+      tx.objectStore('shotMetadata').put(shotMetadata(shotWithMeta)),
+      tx.done,
+    ]);
     return shotWithMeta;
   }
 
-  /**
-   * Get all browser-uploaded shots
-   * @returns {Promise<Array>} List of shots
-   */
-  async getAllShots() {
+  async getShotMetadata() {
     const db = await this.init();
-    const shots = await db.getAll('shots');
-
-    // Ensure all have source tag
-    return shots.map(shot => ({
-      ...shot,
-      storageKey: shot.storageKey || shot.name || String(shot.id || ''),
-      source: 'browser',
-    }));
+    return db.getAll('shotMetadata');
   }
 
   /**
@@ -116,7 +160,8 @@ class IndexedDBService {
    */
   async getShot(name) {
     const db = await this.init();
-    return db.get('shots', name);
+    const shot = await db.get('shots', name);
+    return shot && restoreShot(shot);
   }
 
   /**
@@ -125,7 +170,13 @@ class IndexedDBService {
    */
   async deleteShot(name) {
     const db = await this.init();
-    await db.delete('shots', name);
+    const tx = db.transaction(['shots', 'shotMetadata', 'notes'], 'readwrite');
+    await Promise.all([
+      tx.objectStore('shots').delete(name),
+      tx.objectStore('shotMetadata').delete(name),
+      tx.objectStore('notes').delete(name),
+      tx.done,
+    ]);
   }
 
   /**
@@ -219,9 +270,10 @@ class IndexedDBService {
    */
   async clearAll() {
     const db = await this.init();
-    const tx = db.transaction(['shots', 'profiles', 'notes'], 'readwrite');
+    const tx = db.transaction(['shots', 'shotMetadata', 'profiles', 'notes'], 'readwrite');
     await Promise.all([
       tx.objectStore('shots').clear(),
+      tx.objectStore('shotMetadata').clear(),
       tx.objectStore('profiles').clear(),
       tx.objectStore('notes').clear(),
       tx.done,

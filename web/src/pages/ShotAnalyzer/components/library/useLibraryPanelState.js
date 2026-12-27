@@ -6,7 +6,7 @@ import {
   buildShotNavigationItems,
   getLibraryRequestSource,
 } from './libraryData';
-import { useCallback, useEffect, useRef, useState } from 'preact/hooks';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'preact/hooks';
 
 const STATUS_BAR_CARD_GAP = 12;
 
@@ -250,17 +250,16 @@ export function useLibraryRefresh({
   profilesSourceFilter,
   selectionPromotionsEnabled,
   setLoading,
-  setNavigationShots,
-  setProfiles,
-  setShots,
   shotsPinnedFirst,
   shotsSort,
   shotsSourceFilter,
 }) {
-  const refreshIdRef = useRef(0);
+  const [library, setLibrary] = useState({ shotsData: [], profilesData: [] });
+  const refreshIdRef = useRef(null);
 
   const refreshLibraries = useCallback(async () => {
-    const id = ++refreshIdRef.current;
+    const id = Symbol();
+    refreshIdRef.current = id;
     setLoading(true);
     try {
       const [shotsData, profilesData] = await Promise.all([
@@ -269,35 +268,7 @@ export function useLibraryRefresh({
       ]);
 
       if (id !== refreshIdRef.current) return;
-      const { nextShots, nextProfiles } = buildPromotedLibraryItems({
-        shotsData,
-        profilesData,
-        shotSearch: debouncedShotsSearch,
-        profileSearch: debouncedProfilesSearch,
-        shotsSort,
-        profilesSort,
-        normalizedCurrentProfileName: selectionPromotionsEnabled
-          ? normalizedCurrentProfileName
-          : '',
-        normalizedCurrentShotProfileName: selectionPromotionsEnabled
-          ? normalizedCurrentShotProfileName
-          : '',
-        pinnedProfiles,
-        pinnedShotsByProfile,
-        shotsPinnedFirst,
-        profilesPinnedFirst,
-        selectionPromotionsEnabled,
-      });
-      const nextNavigationShots = buildShotNavigationItems({
-        shotsData,
-        shotsSort,
-        shotsPinnedFirst,
-        pinnedShotsByProfile,
-      });
-
-      setShots(nextShots);
-      setProfiles(nextProfiles);
-      setNavigationShots(nextNavigationShots);
+      setLibrary({ shotsData, profilesData });
     } catch (error) {
       if (id !== refreshIdRef.current) return;
       console.error('Library refresh failed:', error);
@@ -306,6 +277,27 @@ export function useLibraryRefresh({
         setLoading(false);
       }
     }
+  }, [profilesSourceFilter, shotsSourceFilter, setLoading]);
+
+  const { nextShots: shots, nextProfiles: profiles } = useMemo(() => {
+    const { shotsData, profilesData } = library;
+    return buildPromotedLibraryItems({
+      shotsData,
+      profilesData,
+      shotSearch: debouncedShotsSearch,
+      profileSearch: debouncedProfilesSearch,
+      shotsSort,
+      profilesSort,
+      normalizedCurrentProfileName: selectionPromotionsEnabled ? normalizedCurrentProfileName : '',
+      normalizedCurrentShotProfileName: selectionPromotionsEnabled
+        ? normalizedCurrentShotProfileName
+        : '',
+      pinnedProfiles,
+      pinnedShotsByProfile,
+      shotsPinnedFirst,
+      profilesPinnedFirst,
+      selectionPromotionsEnabled,
+    });
   }, [
     debouncedProfilesSearch,
     debouncedShotsSearch,
@@ -315,20 +307,29 @@ export function useLibraryRefresh({
     pinnedShotsByProfile,
     profilesPinnedFirst,
     profilesSort,
-    profilesSourceFilter,
+    library,
     selectionPromotionsEnabled,
-    setLoading,
-    setNavigationShots,
-    setProfiles,
-    setShots,
     shotsPinnedFirst,
     shotsSort,
-    shotsSourceFilter,
   ]);
 
   useEffect(() => {
     refreshLibraries();
+    return () => {
+      refreshIdRef.current = null;
+    };
   }, [refreshLibraries]);
 
-  return refreshLibraries;
+  const navigationShots = useMemo(
+    () =>
+      buildShotNavigationItems({
+        shotsData: library.shotsData,
+        shotsSort,
+        shotsPinnedFirst,
+        pinnedShotsByProfile,
+      }),
+    [library.shotsData, shotsSort, shotsPinnedFirst, pinnedShotsByProfile],
+  );
+
+  return { refreshLibraries, shots, profiles, navigationShots };
 }

@@ -160,7 +160,7 @@ function LibraryActionsCell({
       label: t`Delete`,
       icon: faTrashCan,
       tone: 'error',
-      onSelect: () => onDelete(item),
+      onSelect: () => onDelete(item, isShot),
     },
   ];
 
