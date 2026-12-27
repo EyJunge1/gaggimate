@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <deque>
 #include <functional>
 
@@ -25,6 +26,7 @@ class Autotune {
 
     void reset();
     void update(float temperature, float currentTime);
+    void updateMillis(float temperature, uint32_t nowMs);
 
     bool isFinished() const;
     bool isTimedOut() const { return timedOut; }
@@ -55,8 +57,8 @@ class Autotune {
     void primeBaselineSlope(float currentTime);
     // Step 2: count consecutive samples with slope > initialSlope + epsilon.
     // On requiredConfirmations in a row → reactionDetected, capture
-    // reactionTime. Trip timeout if reaction never arrives.
-    void handlePreReactionSample(float slope, float currentTime);
+    // reactionTime. update() checks the deadline before either phase.
+    void handlePreReactionSample(float slope);
     // Step 3: feed rolling slope window. When slopeOfSlope ≈ 0 + temp rose ≥
     // 10 °C, capture k' and hand to finalize. Also trips timeout.
     void handlePostReactionSample(float slope, float currentTime, float temperature);
@@ -69,6 +71,11 @@ class Autotune {
     void computeControllerGains(float L, float k_prime, float tau2);
 
     // ------------------- Tuning knobs (override via setters) ----------------
+
+    // UI maxima plus margin for baseline and the heater's nominal 999 ms cadence.
+    static constexpr unsigned int MAX_WINDOW = 20;
+    static constexpr unsigned int MAX_TEST_SECONDS = 300;
+    static constexpr unsigned int MAX_SAMPLES = MAX_WINDOW + MAX_TEST_SECONDS + 2;
 
     // Moving window size for slope LS fit over N samples.
     unsigned int N = 4;
@@ -96,13 +103,13 @@ class Autotune {
     // Full slope history for exponential-peeling τ₂ identifier. `slopes` rolls
     // at N for inflection; `allSlopes` retains every post-power-on sample so
     // log-linear regression of ln(k'-slope) has enough points. Bounded by
-    // test duration — at 1 Hz and maxTimeOut_s=300 s, <300 × 8 B = <2.4 KB
-    // across both deques.
+    // test duration and an independent sample cap even if the clock stalls.
     std::deque<float> allSlopes;
     std::deque<float> allSlopeTimes;
 
     // ------------------- State machine flags and moments --------------------
 
+    uint32_t firstSampleMs = 0;
     float initialTemp = 0.0f;  // first temp sample this test
     float timeOrigin = 0.0f;   // caller time of the first sample; all stored times are relative to it
     float initialSlope = 0.0f; // noise-floor slope at step time

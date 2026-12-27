@@ -747,8 +747,11 @@ void Controller::loopLogic() {
 
     if (grindActiveUntil != 0 && now > grindActiveUntil)
         deactivateGrind();
-    if (mode != MODE_STANDBY && settings.getStandbyTimeout() > 0 && now > lastAction + settings.getStandbyTimeout())
-        activateStandby();
+    if (mode != MODE_STANDBY) {
+        const auto action = getLastActionAt();
+        if (standbyTimedOut(millis(), action, settings.getStandbyTimeout()) && getLastActionAt() == action)
+            activateStandby();
+    }
 
     loopControl();
 }
