@@ -31,7 +31,7 @@ class Preferences {
         return n;
     }
 
-    size_t putInt(const char *key, int32_t value) { return setRaw(key, std::to_string(value)); }
+    size_t putInt(const char *key, int32_t value) { return setRaw(key, std::to_string(value)) ? 4 : 0; }
     int32_t getInt(const char *key, int32_t def = 0) {
         auto it = kv().find(key);
         return it == kv().end() ? def : (int32_t)strtol(it->second.c_str(), nullptr, 10);
@@ -41,25 +41,25 @@ class Preferences {
         auto it = kv().find(key);
         return it == kv().end() ? def : (uint32_t)strtoul(it->second.c_str(), nullptr, 10);
     }
-    size_t putULong(const char *key, unsigned long value) { return setRaw(key, std::to_string(value)); }
+    size_t putULong(const char *key, unsigned long value) { return setRaw(key, std::to_string(value)) ? 4 : 0; }
     unsigned long getULong(const char *key, unsigned long def = 0) {
         auto it = kv().find(key);
         return it == kv().end() ? def : strtoul(it->second.c_str(), nullptr, 10);
     }
 
-    size_t putBool(const char *key, bool value) { return setRaw(key, value ? "1" : "0"); }
+    size_t putBool(const char *key, bool value) { return setRaw(key, value ? "1" : "0") ? 1 : 0; }
     bool getBool(const char *key, bool def = false) {
         auto it = kv().find(key);
         return it == kv().end() ? def : it->second == "1";
     }
 
-    size_t putFloat(const char *key, float value) { return setRaw(key, std::to_string(value)); }
+    size_t putFloat(const char *key, float value) { return setRaw(key, std::to_string(value)) ? 4 : 0; }
     float getFloat(const char *key, float def = 0.0f) {
         auto it = kv().find(key);
         return it == kv().end() ? def : strtof(it->second.c_str(), nullptr);
     }
 
-    size_t putDouble(const char *key, double value) { return setRaw(key, std::to_string(value)); }
+    size_t putDouble(const char *key, double value) { return setRaw(key, std::to_string(value)) ? 8 : 0; }
     double getDouble(const char *key, double def = 0.0) {
         auto it = kv().find(key);
         return it == kv().end() ? def : strtod(it->second.c_str(), nullptr);

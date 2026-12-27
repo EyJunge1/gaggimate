@@ -58,9 +58,9 @@ PreferencesCodec<std::vector<AutoWakeupSchedule>>::read(Preferences &prefs, cons
     return schedules.empty() ? def : schedules;
 }
 
-void PreferencesCodec<std::vector<AutoWakeupSchedule>>::write(Preferences &prefs, const char *key,
+bool PreferencesCodec<std::vector<AutoWakeupSchedule>>::write(Preferences &prefs, const char *key,
                                                               const std::vector<AutoWakeupSchedule> &value) {
-    prefs.putString(key, serializeAutoWakeupSchedules(value));
+    return PreferencesCodec<String>::write(prefs, key, serializeAutoWakeupSchedules(value));
 }
 
 std::atomic<esp_err_t> MachineProfileSelectionCodec::lastError{ESP_OK};
@@ -77,7 +77,7 @@ String MachineProfileSelectionCodec::read(Preferences &prefs, const char *key, c
     return String(bytes.get());
 }
 
-void MachineProfileSelectionCodec::write(Preferences &, const char *key, const String &value) {
+bool MachineProfileSelectionCodec::write(Preferences &prefs, const char *key, const String &value) {
     // Use the NVS API here to retain the precise error; Preferences only returns a byte count.
     nvs_handle_t handle;
     esp_err_t error = nvs_open(PREFERENCES_KEY, NVS_READWRITE, &handle);
@@ -88,6 +88,7 @@ void MachineProfileSelectionCodec::write(Preferences &, const char *key, const S
         nvs_close(handle);
     }
     lastError = error;
+    return error == ESP_OK && prefs.isKey(key) && read(prefs, key, "!") == value;
 }
 
 String Settings::getSaveError() const {
@@ -332,18 +333,20 @@ void Settings::setStartupProfile(String startup_profile) { startupProfile.set(st
 void Settings::setFavoritedProfiles(const std::vector<String> &favorited_profiles) { favoritedProfiles.set(favorited_profiles); }
 
 void Settings::addFavoritedProfile(String profile) {
-    std::vector<String> profiles = favoritedProfiles.get();
-    if (std::find(profiles.begin(), profiles.end(), profile) != profiles.end()) {
-        return;
-    }
-    profiles.emplace_back(std::move(profile));
-    favoritedProfiles.set(profiles);
+    favoritedProfiles.update([&](auto &profiles) {
+        if (std::find(profiles.begin(), profiles.end(), profile) != profiles.end())
+            return false;
+        profiles.emplace_back(std::move(profile));
+        return true;
+    });
 }
 
 void Settings::removeFavoritedProfile(String profile) {
-    std::vector<String> profiles = favoritedProfiles.get();
-    profiles.erase(std::remove(profiles.begin(), profiles.end(), profile), profiles.end());
-    favoritedProfiles.set(profiles);
+    favoritedProfiles.update([&](auto &profiles) {
+        const auto before = profiles.size();
+        profiles.erase(std::remove(profiles.begin(), profiles.end(), profile), profiles.end());
+        return profiles.size() != before;
+    });
 }
 
 void Settings::setProfileOrder(std::vector<String> profile_order) {
@@ -409,12 +412,12 @@ void Settings::setAutoWakeupEnabled(bool enabled) { autowakeupEnabled.set(enable
 void Settings::setAutoWakeupSchedules(const std::vector<AutoWakeupSchedule> &schedules) { autowakeupSchedules.set(schedules); }
 
 void Settings::setButtonBehavior(int index, String behavior) {
-    std::vector<String> behaviors = buttonBehavior.get();
-    if (index < 0 || index >= behaviors.size()) {
-        return;
-    }
-    behaviors[index] = std::move(behavior);
-    buttonBehavior.set(behaviors);
+    buttonBehavior.update([&](auto &behaviors) {
+        if (index < 0 || index >= behaviors.size() || behaviors[index] == behavior)
+            return false;
+        behaviors[index] = std::move(behavior);
+        return true;
+    });
 }
 
 void Settings::setButtonBehaviorList(const std::vector<String> &behavior_list) { buttonBehavior.set(behavior_list); }
@@ -440,23 +443,15 @@ bool Settings::doSave() {
         ESP_LOGE("Settings", "Could not open settings storage");
         return false;
     }
-    const bool profileChanged = machineProfileSelection.isDirty();
+    bool saved = true;
     for (auto *property : registry) {
-        property->store(preferences);
-    }
-    const bool profileSaved =
-        !profileChanged || (preferences.isKey("mc_profile") &&
-                            MachineProfileSelectionCodec::read(preferences, "mc_profile", "") == machineProfileSelection.get());
-    if (!profileSaved) {
-        // Property::store clears dirty before writing; keep a failed snapshot pending.
-        machineProfileSelection.persist();
-        ESP_LOGE("Settings", "Could not persist machine profile selection (free NVS entries: %u)",
-                 static_cast<unsigned>(preferences.freeEntries()));
+        if (!property->store(preferences))
+            saved = false;
     }
     preferences.end();
-    if (profileChanged && profileSaved)
-        logMachineProfile("Selected", machineProfileSelection.get());
-    return profileSaved;
+    if (!saved)
+        ESP_LOGE("Settings", "Could not persist all settings; retrying failed keys on next flush");
+    return saved;
 }
 
 [[noreturn]] void Settings::loopTask(void *arg) {
