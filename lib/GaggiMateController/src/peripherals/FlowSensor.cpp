@@ -2,7 +2,11 @@
 
 FlowSensor *FlowSensor::_instance = nullptr;
 
-void FlowSensor::onInterrupt() { _instance->addValue(1); }
+void FlowSensor::onInterrupt() {
+    portENTER_CRITICAL_ISR(&_instance->_mux);
+    ++_instance->_ticks;
+    portEXIT_CRITICAL_ISR(&_instance->_mux);
+}
 
 FlowSensor::FlowSensor(uint8_t pin, flow_amount_callback_t callback) : _pin(pin), _callback(callback) { _instance = this; }
 
@@ -13,29 +17,38 @@ void FlowSensor::setup() {
 }
 
 void FlowSensor::loop() {
-    _callback(static_cast<float>(_ticks) * ML_PER_PULSE);
-    int intervalTicks = _ticks - _lastRunTicks;
-    if (intervalTicks < 0) {
-        intervalTicks = 0;
-    }
-    float intervalVolume = intervalTicks * ML_PER_PULSE;
-    float flow = intervalVolume * 10.0f;
-    _lastRunTicks = _ticks;
+    portENTER_CRITICAL(&_mux);
+    const uint32_t ticks = _ticks;
+    const uint32_t intervalTicks = ticks - _lastRunTicks;
+    _lastRunTicks = ticks;
+    const float flow = intervalTicks * ML_PER_PULSE * 10.0f;
     _currentFlow = flow * 0.1f + _currentFlow * 0.9f;
-    ESP_LOGV("FlowSensor", "Interval Volume: %.2f, Interval Ticks: %d, Interval Flow: %.2f, Flow: %.2f", intervalVolume,
-             intervalTicks, flow, _currentFlow);
+    portEXIT_CRITICAL(&_mux);
+
+    // Pulses during the callback belong to the next interval. Allow reentrant tare.
+    _callback(ticks * ML_PER_PULSE);
 }
 
-void FlowSensor::tare() { updateValue(0.0f); }
-
-void FlowSensor::updateValue(int ticks) {
-    ESP_LOGV("FlowSensor", "Updating ticks: %d", ticks);
-    _ticks = ticks;
+void FlowSensor::tare() {
+    portENTER_CRITICAL(&_mux);
+    _ticks = _lastRunTicks = 0;
+    _currentFlow = 0.0f;
+    portEXIT_CRITICAL(&_mux);
 }
 
-void FlowSensor::addValue(int ticks) { updateValue(_ticks + ticks); }
+float FlowSensor::getVolume() const {
+    portENTER_CRITICAL(&_mux);
+    const uint32_t ticks = _ticks;
+    portEXIT_CRITICAL(&_mux);
+    return ticks * ML_PER_PULSE;
+}
 
-float FlowSensor::getFlow() const { return _currentFlow; }
+float FlowSensor::getFlow() const {
+    portENTER_CRITICAL(&_mux);
+    const float flow = _currentFlow;
+    portEXIT_CRITICAL(&_mux);
+    return flow;
+}
 
 void FlowSensor::loopTask(void *arg) {
     auto *sensor = static_cast<FlowSensor *>(arg);

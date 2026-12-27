@@ -1,6 +1,7 @@
 #ifndef FLOWSENSOR_H
 #define FLOWSENSOR_H
 #include <Arduino.h>
+#include <functional>
 
 constexpr float ML_PER_PULSE = 0.19;
 
@@ -17,22 +18,17 @@ class FlowSensor {
 
     static void onInterrupt();
 
-    float getVolume() {
-        ESP_LOGI("FlowSensor", "getVolume: %d, %.2f", _ticks, _ticks * ML_PER_PULSE);
-        return _ticks * ML_PER_PULSE;
-    };
+    float getVolume() const;
     float getFlow() const;
 
   private:
-    void updateValue(int ticks);
-    void addValue(int ticks);
-
+    mutable portMUX_TYPE _mux = portMUX_INITIALIZER_UNLOCKED;
     uint8_t _pin;
     flow_amount_callback_t _callback;
-    int _ticks = 0;
+    uint32_t _ticks = 0;
     xTaskHandle taskHandle;
     float _currentFlow = 0.0f;
-    int _lastRunTicks = 0;
+    uint32_t _lastRunTicks = 0;
 
     const char *LOG_TAG = "FlowSensor";
     static void loopTask(void *arg);
