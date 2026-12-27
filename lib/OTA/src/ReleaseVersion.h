@@ -35,9 +35,11 @@ inline bool validVersionSuffix(std::string_view text) {
 }
 
 // Release tags and nightly git-describe versions, e.g. v1.10.0-25-ga224bdb7.
-inline bool validReleaseVersion(std::string_view text) {
-    for (char separator : {'v', '.', '.'}) {
-        if (text.empty() || text.front() != separator)
+inline bool validVersion(std::string_view text) {
+    if (!consumeVersionNumber(text))
+        return false;
+    for (int i = 0; i < 2; ++i) {
+        if (text.empty() || text.front() != '.')
             return false;
         text.remove_prefix(1);
         if (!consumeVersionNumber(text))
@@ -48,5 +50,9 @@ inline bool validReleaseVersion(std::string_view text) {
     if (text.front() != '-' || text.size() == 1)
         return false;
     return validVersionSuffix(text.substr(1));
+}
+
+inline bool validReleaseVersion(std::string_view text) {
+    return !text.empty() && text.front() == 'v' && validVersion(text.substr(1));
 }
 } // namespace ota

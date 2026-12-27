@@ -53,6 +53,7 @@ void GitHubOTA::checkForUpdates() {
         version = get_updated_version_via_txt_file(_wifi_client, url);
     }
     if (!url.startsWith("https://") || !ota::validReleaseVersion({version.c_str(), version.length()})) {
+        clearRelease();
         ESP_LOGW(TAG, "No valid HTTPS release and version found");
         return;
     }
@@ -129,6 +130,10 @@ void GitHubOTA::setReleaseUrl(const String &release_url) {
     if (release_url == _release_url)
         return;
     _release_url = release_url;
+    clearRelease();
+}
+
+void GitHubOTA::clearRelease() {
     _latest_url = "";
     _latest_version_string = "";
     semver_free(&_latest_version);

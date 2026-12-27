@@ -14,9 +14,13 @@ void tearDown() {
 }
 
 static void test_release_versions() {
+    for (const char *version : {"", "1", "1.2", "1..2", "a.2.3", "1.2.2147483648", "1.2.3-"})
+        TEST_ASSERT_FALSE_MESSAGE(ota::validVersion(version), version);
+    TEST_ASSERT_TRUE(ota::validVersion("1.2.3"));
+    TEST_ASSERT_TRUE(ota::validVersion("1.2.3-42-gabc123"));
     for (const char *version : {"v0.0.0", "v1.10.0", "v1.10.0-25-ga224bdb7", "v1.11.0-rc1"})
         TEST_ASSERT_TRUE_MESSAGE(ota::validReleaseVersion(version), version);
-    for (const char *version : {"", "v", "v1", "1.2.3", "v1..3", "v1.2.", "v1.11.invalid", "v1.2.3junk", "v1a.2.3", "v1.2b.3",
+    for (const char *version : {"", "v", "v1", "v1.2", "1.2.3", "v1..3", "v1.2.", "v1.11.invalid", "v1.2.3junk", "v1a.2.3", "v1.2b.3",
                                 "v1.02.3", "v1.2.3.4", "v1.2.3-", "v1.2.3-rc/1", "v2147483648.0.0", "v1.2.3-2147483648"})
         TEST_ASSERT_FALSE_MESSAGE(ota::validReleaseVersion(version), version);
 }
