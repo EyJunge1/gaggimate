@@ -6,6 +6,8 @@
 #include "Pump.h"
 #include <Arduino.h>
 
+constexpr bool supportsGearpumpAddon(bool dimming, uint8_t address) { return dimming && address == 0x26; }
+
 class DimmedPump : public Pump {
   public:
     enum class ControlMode { POWER, PRESSURE, FLOW };
@@ -17,6 +19,7 @@ class DimmedPump : public Pump {
     void loop() override;
     void setPower(float setpoint) override;
 
+    float getPowerTarget() const override { return _power; }
     float getCoffeeVolume();
     float getPumpFlow();
     float getPuckFlow();
@@ -48,7 +51,6 @@ class DimmedPump : public Pump {
     PSM _psm;
     PressureSensor *_pressureSensor;
     const PressureControlRate _controlRate;
-    PressureController _pressureController;
 
     xTaskHandle taskHandle;
 
@@ -62,6 +64,8 @@ class DimmedPump : public Pump {
     float _lastPressure = 0.0f;
     float _pumpedWater = 0.0f;
     int _valveStatus = 0;
+    // The controller reads the sensor input during construction.
+    PressureController _pressureController;
     int _cps = MAX_FREQ;
     bool _binaryMode = false;
     float _minPower = 0.0f;

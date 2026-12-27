@@ -522,7 +522,7 @@ void GaggiMateController::detectAddon() {
         bus.beginTransmission(addr);
         if (bus.endTransmission() == 0) {
             ESP_LOGI(LOG_TAG, "Found an extension at address 0x%X", addr);
-            if (addr == 0x26) {
+            if (supportsGearpumpAddon(_config.capabilites.dimming, addr)) {
                 ESP_LOGI(LOG_TAG, "Identified addon as Gearpump Addon");
                 gearpumpAddon =
                     std::make_unique<GearpumpAddon>(addr, _config.ext3Pin, _config.ext2Pin, _config.ext1Pin, bus, sharedAdcBus);
@@ -727,11 +727,10 @@ void GaggiMateController::handleSerialCommand(char c) {
         ESP_LOGI("Controller", "║  └─ Thermocouple Error: %d", brewTemperature->isErrorState());
         ESP_LOGI("Controller", "║");
         ESP_LOGI("Controller", "╠═ Readings");
-        if (_config.capabilites.pressure) {
+        if (_config.capabilites.dimming && _config.capabilites.pressure) {
             auto dimmedPump = static_cast<DimmedPump *>(pump.get());
             ESP_LOGI("Controller", "║  ├─ Pressure: %.2f", pressureSensor->getPressure());
             ESP_LOGI("Controller", "║  ├─ Flow: %.2f", dimmedPump->getPumpFlow());
-            ESP_LOGI("Controller", "║  ├─ Pump Power: %.2f", dimmedPump->getPowerTarget());
         }
         if (_config.capabilites.dualBoiler) {
             ESP_LOGI("Controller", "║  ├─ Steam Boiler Low: %.2f", waterSense ? waterSense->getState() : false);
@@ -745,13 +744,12 @@ void GaggiMateController::handleSerialCommand(char c) {
             ESP_LOGI("Controller", "║  ├─ Aux: %d", aux->getState());
             ESP_LOGI("Controller", "║  ├─ Steam Temperature: %d", heater2->getSetpoint());
         }
-        if (_config.capabilites.pressure) {
+        if (_config.capabilites.dimming && _config.capabilites.pressure) {
             auto dimmedPump = static_cast<DimmedPump *>(pump.get());
             ESP_LOGI("Controller", "║  ├─ Pressure: %.2f", dimmedPump->getPressureTarget());
             ESP_LOGI("Controller", "║  ├─ Flow: %.2f", dimmedPump->getFlowTarget());
-            ESP_LOGI("Controller", "║  ├─ Pump Power: %.2f", dimmedPump->getPowerTarget());
-            ESP_LOGI("Controller", "║  ├─ Pump Power: %.2f", dimmedPump->getPowerTarget());
         }
+        ESP_LOGI("Controller", "║  ├─ Pump Power: %.2f", pump->getPowerTarget());
         ESP_LOGI("Controller", "║  └─ Temperature: %.2f", heater->getSetpoint());
         ESP_LOGI("Controller", "║");
 
