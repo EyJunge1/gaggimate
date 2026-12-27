@@ -140,8 +140,8 @@ class Controller {
     void onScreenReady();
     void onTargetToggle();
     void onTargetChange(ProcessTarget target);
-    void onProfileSave() const;
-    void onProfileSaveAsNew();
+    bool onProfileSave() const;
+    bool onProfileSaveAsNew();
     void onVolumetricMeasurement(double measurement, VolumetricMeasurementSource source);
     VolumetricMeasurementSource getActiveScaleSource() const;
     VolumetricMeasurementSource getEffectiveScaleSource() const;

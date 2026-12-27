@@ -3,6 +3,7 @@
 #define PROFILEMANAGER_H
 #include "PluginManager.h"
 #include <FS.h>
+#include <mutex>
 #include <display/core/Settings.h>
 #include <display/core/utils.h>
 #include <display/models/profile.h>
@@ -22,7 +23,7 @@ class ProfileManager {
     void setup();
     std::vector<String> listProfiles();
     bool loadProfile(const String &uuid, Profile &outProfile);
-    bool saveProfile(Profile &profile);
+    bool saveProfile(Profile &profile, bool selectAfterSave = false);
     bool deleteProfile(const String &uuid);
     bool profileExists(const String &uuid);
     bool hasProfileImage(const String &uuid);
@@ -39,6 +40,7 @@ class ProfileManager {
     void removeFavoritedProfile(String id);
 
   private:
+    std::mutex storageMutex;
     Profile selectedProfile{};
     PluginManager *_plugin_manager;
     Settings &_settings;

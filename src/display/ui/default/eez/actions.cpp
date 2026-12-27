@@ -97,14 +97,15 @@ void action_on_volumetric_delete(lv_event_t *e) { controller.getUI()->onVolumetr
 void action_on_profile_accept(lv_event_t *e) { controller.getUI()->changeBrewScreenMode(BrewScreenState::Brew); };
 
 void action_on_profile_save(lv_event_t *e) {
-    controller.onProfileSave();
+    if (!controller.onProfileSave())
+        return;
     controller.getUI()->markProfileClean();
     controller.getUI()->changeBrewScreenMode(BrewScreenState::Brew);
 };
 
 void action_on_profile_save_as_new(lv_event_t *e) {
-
-    controller.onProfileSaveAsNew();
+    if (!controller.onProfileSaveAsNew())
+        return;
     controller.getUI()->markProfileClean();
     controller.getUI()->changeBrewScreenMode(BrewScreenState::Brew);
 };
