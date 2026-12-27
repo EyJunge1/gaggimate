@@ -149,7 +149,8 @@ void ShotHistoryPlugin::record() {
                 header.sampleInterval = SHOT_LOG_SAMPLE_INTERVAL_MS;
                 header.fieldsMask = SHOT_LOG_FIELDS_MASK_ALL;
                 header.startEpoch = getTime();
-                Profile profile = controller->getProfileManager()->getSelectedProfile();
+                const auto snapshot = controller->getProfileManager()->getSelectedProfile();
+                const Profile &profile = *snapshot;
                 strncpy(header.profileId, profile.id.c_str(), sizeof(header.profileId) - 1);
                 header.profileId[sizeof(header.profileId) - 1] = '\0';
                 strncpy(header.profileName, profile.label.c_str(), sizeof(header.profileName) - 1);
@@ -367,7 +368,7 @@ void ShotHistoryPlugin::startRecording() {
     currentActiveFlow = 0.0f;
     lastActiveWeight = 0.0f;
     maxRecordedWeight = 0.0f;
-    currentProfileName = controller->getProfileManager()->getSelectedProfile().label;
+    currentProfileName = controller->getProfileManager()->getSelectedProfile()->label;
     recording = true;
     extendedRecording = false;
     sampleCount = 0;
@@ -445,7 +446,8 @@ void ShotHistoryPlugin::recordPhaseTransition(uint8_t phaseNumber, uint16_t samp
     }
 
     // Get current profile to extract phase name
-    Profile profile = controller->getProfileManager()->getSelectedProfile();
+    const auto snapshot = controller->getProfileManager()->getSelectedProfile();
+    const Profile &profile = *snapshot;
     PhaseTransition &transition = header.phaseTransitions[header.phaseTransitionCount];
 
     transition.sampleIndex = sampleIndex;

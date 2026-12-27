@@ -314,7 +314,10 @@ class Settings {
     int getFlushDuration() const { return flushDuration.get(); } // seconds, 0 = as long as the button is held
     String getTimezone() const { return timezone.get(); }
     bool isClock24hFormat() const { return clock24hFormat.get(); }
-    String getSelectedProfile() const { return selectedProfile.get(); }
+    String getSelectedProfile() const {
+        std::lock_guard<std::mutex> guard(saveMutex);
+        return selectedProfile.get();
+    }
     String getStartupProfile() const { return startupProfile.get(); }
     std::vector<String> getFavoritedProfiles() const { return favoritedProfiles.get(); }
     std::vector<String> getProfileOrder() const { return profileOrder.get(); }
@@ -493,7 +496,7 @@ class Settings {
     void setMinPumpPower(float minPumpPower);
 
   private:
-    std::mutex saveMutex;
+    mutable std::mutex saveMutex;
     Preferences preferences;
     PropertyRegistry registry; // must precede the properties, they register themselves here
 

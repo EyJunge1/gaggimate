@@ -418,7 +418,8 @@ void WebSocketHandler::publishState(unsigned long now) {
     doc["dip"] = WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : "";
     const auto wifiMode = WiFi.getMode();
     doc["dap"] = (wifiMode == WIFI_AP || wifiMode == WIFI_AP_STA) ? WiFi.softAPIP().toString() : "";
-    const Profile &profile = controller->getProfileManager()->getSelectedProfile();
+    const auto snapshot = controller->getProfileManager()->getSelectedProfile();
+    const Profile &profile = *snapshot;
     doc["p"] = profile.label;
     doc["puid"] = profile.id;
     const auto &caps = controller->getSystemInfo().capabilities;

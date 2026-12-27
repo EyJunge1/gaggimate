@@ -369,13 +369,14 @@ void DefaultUI::loop() {
         if (controller->isErrorState()) {
             changeScreen(SCREEN_ID_STANDBY_SCREEN);
         }
-        updateState();
+        const auto snapshot = initialized ? profileManager->getSelectedProfile() : nullptr;
+        updateState(snapshot.get());
         // Fill the EEZ data models before handleScreenChange() creates/ticks a screen (undefined fields abort the flow).
         updateSystemStatus();
         updateWarnings();
-        updateProfileInfo();
+        updateProfileInfo(snapshot.get());
         updateBoiler();
-        updateBrewProcess();
+        updateBrewProcess(snapshot.get());
         updateShotChart();
         const auto dosing = SmartDose.getUIState();
         eez::flow::setGlobalVariable(FLOW_GLOBAL_VARIABLE_SET_DOSE_STATE, IntegerValue(dosing.state));
@@ -621,11 +622,12 @@ void DefaultUI::setupState() {
     eez::flow::setGlobalVariable(FLOW_GLOBAL_VARIABLE_UI_FLAGS, uiFlags);
     eez::flow::setGlobalVariable(FLOW_GLOBAL_VARIABLE_BREW_PROCESS_INFO, brewProcess);
 
-    updateState();
+    const auto snapshot = initialized ? profileManager->getSelectedProfile() : nullptr;
+    updateState(snapshot.get());
     updateSystemStatus();
-    updateProfileInfo();
+    updateProfileInfo(snapshot.get());
     updateBoiler();
-    updateBrewProcess();
+    updateBrewProcess(snapshot.get());
 
     effect_mgr.use_effect([this]() { return currentScreen == SCREEN_ID_INFO_SCREEN; },
                           [this]() { updateAccessQrCode(objects.qrcode); }, &wifiConnected, &apActive);
@@ -769,7 +771,7 @@ void DefaultUI::positionMenuIcon(lv_obj_t *obj, int angle, int radius) {
     lv_obj_set_pos(obj, x, y);
 }
 
-void DefaultUI::updateState() {
+void DefaultUI::updateState(const Profile *snapshot) {
     const auto &settings = controller->getSettings();
     mode = controller->getMode();
     currentTemp = static_cast<int>(controller->getCurrentTemp());
@@ -791,7 +793,7 @@ void DefaultUI::updateState() {
     uiFlags.has_prev_profile(currentProfileIdx > 0);
     uiFlags.brew_confirm_visible(brewConfirmVisible);
     uiFlags.profile_details_visible(profileDetailsVisible);
-    const bool chartMode = settings.getStatusDisplayMode() == STATUS_DISPLAY_CHART && pressureAvailable && isChartShot();
+    const bool chartMode = settings.getStatusDisplayMode() == STATUS_DISPLAY_CHART && pressureAvailable && isChartShot(snapshot);
     uiFlags.chart_mode(chartMode);
     uiFlags.steam_active(dualBoiler && controller->isSteamHeaterActive());
     if (chartMode != tickChartMode) {
@@ -807,8 +809,8 @@ void DefaultUI::updateState() {
 }
 
 // Pro hardware shows the chart for every brew except utility profiles; prefer the running brew's profile.
-bool DefaultUI::isChartShot() {
-    if (!initialized)
+bool DefaultUI::isChartShot(const Profile *snapshot) {
+    if (!snapshot)
         return false;
     std::lock_guard<std::recursive_mutex> guard(controller->getProcessLock());
     Process *process = controller->getProcess();
@@ -816,7 +818,7 @@ bool DefaultUI::isChartShot() {
         process = controller->getLastProcess();
     if (process != nullptr && process->getType() == MODE_BREW)
         return !static_cast<BrewProcess *>(process)->profile.utility;
-    return !profileManager->getSelectedProfile().utility;
+    return !snapshot->utility;
 }
 
 void DefaultUI::updateSystemStatus() {
@@ -900,11 +902,11 @@ static void populateProfileInfo(ProfileInfoValue &info, const Profile &profile, 
     info.image_loaded(imageLoaded);
 }
 
-void DefaultUI::updateProfileInfo() {
-    if (!initialized) {
+void DefaultUI::updateProfileInfo(const Profile *snapshot) {
+    if (!snapshot) {
         return;
     }
-    const Profile &selected = profileManager->getSelectedProfile();
+    const Profile &selected = *snapshot;
     const auto imageLoaded = [this](const String &id) { return imageShown != nullptr && imageShownId == id; };
     bool populated = false;
     bool selectedHasImage = false;
@@ -939,12 +941,12 @@ void DefaultUI::updateBoiler() {
 }
 
 // Mirror the live BrewProcess into brew_process_info; every field must stay valid/typed or the StatusScreen flow aborts.
-void DefaultUI::updateBrewProcess() {
-    if (!initialized) {
+void DefaultUI::updateBrewProcess(const Profile *snapshot) {
+    if (!snapshot) {
         return;
     }
 
-    const Profile &selected = profileManager->getSelectedProfile();
+    const Profile &selected = *snapshot;
     char buf[12];
 
     // Profile-derived defaults so the struct is valid even before a process runs.

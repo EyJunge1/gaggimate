@@ -129,7 +129,7 @@ void MahlkonigPlugin::handleStatus(AsyncWebServerRequest *request) {
     const SystemState state = controller->getSystemState();
     // Outside brew mode the boiler may sit at steam/water temp; the grinder only cares about the brew setpoint
     const float setTemp =
-        mode == MODE_BREW ? controller->getTargetTemp() : controller->getProfileManager()->getSelectedProfile().temperature;
+        mode == MODE_BREW ? controller->getTargetTemp() : controller->getProfileManager()->getSelectedProfile()->temperature;
 
     auto status = gbs::MachineState::Ready;
     int extraction = gbs::SHOT_IDLE;
@@ -314,24 +314,28 @@ void MahlkonigPlugin::startRequestedBrew() {
 void MahlkonigPlugin::applyTargetWeight(float weight) {
     if (controller->isActive())
         return;
-    Profile &profile = controller->getProfileManager()->getSelectedProfile();
-    const float current = profile.getTotalVolume();
-    if (!profile.isVolumetric() || current <= 0.0f) {
-        ESP_LOGI(TAG, "Selected profile has no weight target, ignoring grinder target %.1f g", weight);
+    float current = 0, target = 0;
+    controller->getProfileManager()->updateSelectedProfile([&](Profile &profile) {
+        current = profile.getTotalVolume();
+        if (!profile.isVolumetric() || current <= 0.0f) {
+            return;
+        }
+        if (std::fabs(current - weight) < 0.05f)
+            return;
+        profile.adjustVolumetricTarget(weight - current);
+        target = profile.getTotalVolume();
+    });
+    if (target == 0)
         return;
-    }
-    if (std::fabs(current - weight) < 0.05f)
-        return;
-    profile.adjustVolumetricTarget(weight - current);
-    ESP_LOGI(TAG, "Target weight %.1f g -> %.1f g from grinder", current, profile.getTotalVolume());
-    pluginManager->trigger("controller:targetVolume:change", "value", profile.getTotalVolume());
+    ESP_LOGI(TAG, "Target weight %.1f g -> %.1f g from grinder", current, target);
+    pluginManager->trigger("controller:targetVolume:change", "value", target);
 }
 
 void MahlkonigPlugin::selectRecipeProfile(const String &profileId) {
     if (controller->isActive())
         return;
     ProfileManager *profileManager = controller->getProfileManager();
-    if (profileManager->getSelectedProfile().id == profileId)
+    if (profileManager->getSelectedProfile()->id == profileId)
         return;
     if (!profileManager->profileExists(profileId)) {
         ESP_LOGW(TAG, "Profile %s mapped to a grinder recipe no longer exists", profileId.c_str());

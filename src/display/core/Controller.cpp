@@ -128,7 +128,7 @@ void Controller::setup() {
 
     pluginManager->on("profiles:profile:save", [this](Event const &event) {
         String id = event.getString("id");
-        if (id == profileManager->getSelectedProfile().id) {
+        if (id == profileManager->getSelectedProfile()->id) {
             this->handleProfileUpdate();
         }
     });
@@ -897,7 +897,7 @@ float Controller::getTargetTemp() const {
             auto brewProcess = static_cast<BrewProcess *>(proc);
             return brewProcess->getTemperature();
         }
-        return profileManager->getSelectedProfile().temperature;
+        return profileManager->getSelectedProfile()->temperature;
     }
     case MODE_WATER:
         return settings.getTargetWaterTemp();
@@ -920,7 +920,7 @@ void Controller::setTargetTemp(float temperature) {
     switch (mode) {
     case MODE_BREW:
     case MODE_GRIND:
-        profileManager->getSelectedProfile().temperature = temperature;
+        profileManager->updateSelectedProfile([temperature](Profile &profile) { profile.temperature = temperature; });
         break;
     case MODE_STEAM:
         settings.setTargetSteamTemp(static_cast<int>(temperature));
@@ -1037,20 +1037,22 @@ void Controller::lowerSteamTemp() {
 }
 
 void Controller::raiseBrewTarget() {
-    if (isVolumetricAvailable() && profileManager->getSelectedProfile().isVolumetric()) {
-        profileManager->getSelectedProfile().adjustVolumetricTarget(1);
-    } else {
-        profileManager->getSelectedProfile().adjustDuration(1);
-    }
+    profileManager->updateSelectedProfile([volumetric = isVolumetricAvailable()](Profile &profile) {
+        if (volumetric && profile.isVolumetric())
+            profile.adjustVolumetricTarget(1);
+        else
+            profile.adjustDuration(1);
+    });
     handleProfileUpdate();
 }
 
 void Controller::lowerBrewTarget() {
-    if (isVolumetricAvailable() && profileManager->getSelectedProfile().isVolumetric()) {
-        profileManager->getSelectedProfile().adjustVolumetricTarget(-1);
-    } else {
-        profileManager->getSelectedProfile().adjustDuration(-1);
-    }
+    profileManager->updateSelectedProfile([volumetric = isVolumetricAvailable()](Profile &profile) {
+        if (volumetric && profile.isVolumetric())
+            profile.adjustVolumetricTarget(-1);
+        else
+            profile.adjustDuration(-1);
+    });
     handleProfileUpdate();
 }
 
@@ -1236,8 +1238,8 @@ void Controller::activate(bool ignoreWarnings) {
     // previously its Start action ran against a half-initialized BLE session.
     if (isActive() || !loaded || !comms.isConnected() || !isReady())
         return;
-    if (mode == MODE_BREW && profileManager->getSelectedProfile().phases.empty()) {
-        ESP_LOGW(LOG_TAG, "Brew requested but profile id %s has no phases", profileManager->getSelectedProfile().id.c_str());
+    if (mode == MODE_BREW && profileManager->getSelectedProfile()->phases.empty()) {
+        ESP_LOGW(LOG_TAG, "Brew requested but profile id %s has no phases", profileManager->getSelectedProfile()->id.c_str());
         return;
     }
     // An error-level warning turns the start into a confirmation request; the UIs answer with activate(true).
@@ -1260,13 +1262,15 @@ void Controller::activate(bool ignoreWarnings) {
         }
     }
     switch (mode) {
-    case MODE_BREW:
-        startProcess(new BrewProcess(profileManager->getSelectedProfile(),
-                                     profileManager->getSelectedProfile().isVolumetric() && isVolumetricAvailable()
-                                         ? ProcessTarget::VOLUMETRIC
-                                         : ProcessTarget::TIME,
-                                     settings.getBrewDelay()));
+    case MODE_BREW: {
+        const auto selected = profileManager->getSelectedProfile();
+        if (selected->phases.empty())
+            return;
+        startProcess(new BrewProcess(
+            *selected, selected->isVolumetric() && isVolumetricAvailable() ? ProcessTarget::VOLUMETRIC : ProcessTarget::TIME,
+            settings.getBrewDelay()));
         break;
+    }
     case MODE_STEAM:
         startProcess(new SteamProcess(STEAM_SAFETY_DURATION_MS, settings.getSteamPumpPercentage()));
         break;
@@ -1483,10 +1487,13 @@ void Controller::onOTAUpdate() {
     updating = true;
 }
 
-bool Controller::onProfileSave() const { return profileManager->saveProfile(profileManager->getSelectedProfile()); }
+bool Controller::onProfileSave() const {
+    Profile profile = *profileManager->getSelectedProfile();
+    return profileManager->saveProfile(profile);
+}
 
 bool Controller::onProfileSaveAsNew() {
-    Profile copy = profileManager->getSelectedProfile();
+    Profile copy = *profileManager->getSelectedProfile();
     copy.label = "Copy of " + copy.label;
     copy.id = "";
     return profileManager->saveProfile(copy, true);
@@ -1678,7 +1685,7 @@ void Controller::onFlush() {
     // Allocate outside the lock; reachable from the UI, AsyncTCP and BLE tasks (GM-147).
     const int duration = settings.getFlushDuration();
     Profile profile = FLUSH_PROFILE;
-    profile.temperature = profileManager->getSelectedProfile().temperature;
+    profile.temperature = profileManager->getSelectedProfile()->temperature;
     profile.phases[0].duration = duration > 0 ? duration : FLUSH_HOLD_MAX_DURATION_S; // 0 = hold, capped
     auto flush = std::make_unique<BrewProcess>(profile, ProcessTarget::TIME, settings.getBrewDelay());
     flush->holdPhase = duration == 0; // pump phase ends on onFlushRelease(), the drain phase still runs
@@ -1706,9 +1713,10 @@ void Controller::onFlushRelease() {
 }
 
 void Controller::onVolumetricDelete() {
-    if (profileManager->getSelectedProfile().isVolumetric()) {
-        profileManager->getSelectedProfile().removeVolumetricTarget();
-    }
+    profileManager->updateSelectedProfile([](Profile &profile) {
+        if (profile.isVolumetric())
+            profile.removeVolumetricTarget();
+    });
 }
 
 // A long press on a momentary button that starts a shot (brew or a profile) flushes instead.
@@ -1916,9 +1924,10 @@ void Controller::handleProfileButton(bool pressed, const String &id) {
 }
 
 void Controller::handleProfileUpdate() {
-    pluginManager->trigger("boiler:targetTemperature:change", "value", profileManager->getSelectedProfile().temperature);
-    pluginManager->trigger("controller:targetDuration:change", "value", profileManager->getSelectedProfile().getTotalDuration());
-    pluginManager->trigger("controller:targetVolume:change", "value", profileManager->getSelectedProfile().getTotalVolume());
+    const auto selected = profileManager->getSelectedProfile();
+    pluginManager->trigger("boiler:targetTemperature:change", "value", selected->temperature);
+    pluginManager->trigger("controller:targetDuration:change", "value", selected->getTotalDuration());
+    pluginManager->trigger("controller:targetVolume:change", "value", selected->getTotalVolume());
 }
 
 void Controller::loopLogicTask(void *arg) {

@@ -66,7 +66,7 @@ bool SmartDosePlugin::healthy(bool hardware) const {
 bool SmartDosePlugin::canAdjustDose() const {
     return controller && controller->getSettings().isSmartDoseActive() && controller->getMode() == MODE_BREW &&
            !controller->isActive() && !controller->isUpdating() && !controller->isAutotuning() &&
-           !controller->getProfileManager()->getSelectedProfile().utility;
+           !controller->getProfileManager()->getSelectedProfile()->utility;
 }
 bool SmartDosePlugin::canCalibrate() const {
     return controller && controller->getSettings().isSmartDoseActive() && controller->getMode() == MODE_BREW &&
@@ -99,13 +99,13 @@ void SmartDosePlugin::sync() {
         config.cupHardware = false;
         config.pfHardware = false;
     }
-    auto &profile = controller->getProfileManager()->getSelectedProfile();
-    if (!(coordinator.config == config) || profileId != profile.id || !canAdjustDose()) {
+    const auto profile = controller->getProfileManager()->getSelectedProfile();
+    if (!(coordinator.config == config) || profileId != profile->id || !canAdjustDose()) {
         coordinator.cancel();
         tarePending = false;
     }
     coordinator.configure(config);
-    profileId = profile.id;
+    profileId = profile->id;
     coordinator.tick(millis(), canAdjustDose(), healthy(false), healthy(true));
 }
 bool SmartDosePlugin::portafilterSelected() const { return coordinator.owner == Accessory::PORTAFILTER; }
@@ -130,7 +130,10 @@ void SmartDosePlugin::apply(const Action &action) {
     if (action.tare)
         tarePending = true;
     if (action.capture && validDose(action.dose)) {
-        controller->getProfileManager()->getSelectedProfile().dose = std::round(action.dose * 10) / 10;
+        controller->getProfileManager()->updateSelectedProfile([&](Profile &profile) {
+            if (profile.id == profileId && !profile.utility)
+                profile.dose = std::round(action.dose * 10) / 10;
+        });
     }
 }
 void SmartDosePlugin::measurement(float value, bool hardware) {
@@ -178,8 +181,14 @@ bool SmartDosePlugin::setDose() {
     const float value = doseWeight();
     coordinator.cancel();
     tarePending = false;
-    controller->getProfileManager()->getSelectedProfile().dose = std::round(value * 10) / 10;
-    return true;
+    bool applied = false;
+    controller->getProfileManager()->updateSelectedProfile([&](Profile &profile) {
+        if (profile.id == profileId && !profile.utility) {
+            profile.dose = std::round(value * 10) / 10;
+            applied = true;
+        }
+    });
+    return applied;
 }
 bool SmartDosePlugin::adjustDose(int direction) {
     if (!controller || (direction != -1 && direction != 1))
@@ -188,14 +197,19 @@ bool SmartDosePlugin::adjustDose(int direction) {
     sync();
     if (!canAdjustDose())
         return false;
-    auto &profile = controller->getProfileManager()->getSelectedProfile();
-    const float current = profile.dose;
-    const float next = validDose(current) ? (direction > 0 ? std::floor(current * 2) + 1 : std::ceil(current * 2) - 1) / 2 : 5.0f;
-    if (!validDose(next))
-        return false;
-    coordinator.cancel();
-    profile.dose = next;
-    return true;
+    bool adjusted = false;
+    controller->getProfileManager()->updateSelectedProfile([&](Profile &profile) {
+        const float current = profile.dose;
+        const float next =
+            validDose(current) ? (direction > 0 ? std::floor(current * 2) + 1 : std::ceil(current * 2) - 1) / 2 : 5.0f;
+        if (profile.id == profileId && !profile.utility && validDose(next)) {
+            profile.dose = next;
+            adjusted = true;
+        }
+    });
+    if (adjusted)
+        coordinator.cancel();
+    return adjusted;
 }
 bool SmartDosePlugin::calibrate(const String &accessory) {
     if (skipDisabled() || (accessory != "cup" && accessory != "portafilter"))
@@ -257,7 +271,7 @@ void SmartDosePlugin::status(JsonObject out) {
     out["connected"] = ready;
     out["weight"] = ready ? doseWeight() : 0;
     out["gross"] = ready ? r.weight - (portafilterSelected() ? r.baseline : 0) : 0;
-    out["doseIn"] = controller->getProfileManager()->getSelectedProfile().dose;
+    out["doseIn"] = controller->getProfileManager()->getSelectedProfile()->dose;
     out["adjustable"] = canAdjustDose();
     out["available"] = available();
     out["blinking"] = coordinator.owner != Accessory::NONE && !available();
