@@ -29,18 +29,11 @@ class ShotHistoryPlugin : public Plugin {
 
     void handleRequest(JsonDocument &request, JsonDocument &response);
 
-    // Index management methods
-    bool appendToIndex(const ShotIndexEntry &entry);
-    void updateIndexMetadata(uint32_t shotId, uint8_t rating, uint16_t volume);
-    void markIndexDeleted(uint32_t shotId);
-    // Removes every shot log and notes file under /h and resets the index; false when anything could not be removed
-    bool deleteAllHistory(size_t &deleted);
-    // Runs deleteAllHistory on its own task and reports via evt:history-delete-all; returns an error text when refused
     const char *startAsyncDeleteAll();
     const char *startAsyncRebuild();
     void runMaintenance(); // also pumped by the single-threaded simulator
-    bool ensureIndexExists();
 
+    File openIndex();
     // Read up to maxCount most recent non-deleted index entries, newest first.
     // Returns the number of entries written to outEntries.
     size_t readRecentEntries(ShotIndexEntry *outEntries, size_t maxCount);
@@ -51,9 +44,17 @@ class ShotHistoryPlugin : public Plugin {
 #endif
     // Index helper functions
     bool readIndexHeader(File &indexFile, ShotIndexHeader &header);
-    int findEntryPosition(File &indexFile, const ShotIndexHeader &header, uint32_t shotId);
-    bool readEntryAtPosition(File &indexFile, size_t position, ShotIndexEntry &entry);
-    bool writeEntryAtPosition(File &indexFile, size_t position, const ShotIndexEntry &entry);
+    std::mutex storage;
+    std::mutex publication; // readers need not wait for the full rebuild
+    int activeId = -1;      // guarded by storage, including between sample writes
+    bool deleteAllHistory(size_t &deleted);
+    bool resetIndex();
+    bool publishIndex(File &out, const ShotIndexHeader &expected);
+    enum class Edit { Upsert, Delete, Notes };
+    bool editIndex(Edit edit, const ShotIndexEntry &change);
+    bool buildIndex(int &total, int &current);
+    void progress(const char *status, int total, int current);
+    void discardRecording();
     void saveNotes(const String &id, const JsonDocument &notes);
     void loadNotes(const String &id, JsonDocument &notes);
     String resolveNotesPath(uint32_t id);
@@ -129,7 +130,7 @@ class ShotHistoryPlugin : public Plugin {
     void runDeleteAll();
 
     xTaskHandle taskHandle;
-    void flushBuffer();
+    bool flushBuffer();
     static void loopTask(void *arg);
 };
 

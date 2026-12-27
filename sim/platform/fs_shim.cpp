@@ -78,7 +78,13 @@ bool FS::mkdir(const char *path) {
     return true;
 }
 bool FS::rmdir(const char *path) { return ::rmdir(hostPath(path).c_str()) == 0; }
-bool FS::rename(const char *from, const char *to) { return ::rename(hostPath(from).c_str(), hostPath(to).c_str()) == 0; }
+bool FS::rename(const char *from, const char *to) {
+#ifdef HISTORY_TEST
+    if (failRenameFrom && !strcmp(from, failRenameFrom))
+        return false;
+#endif
+    return ::rename(hostPath(from).c_str(), hostPath(to).c_str()) == 0;
+}
 
 File File::openNextFile(const char *mode) {
     if (!_h || !_h->dir)

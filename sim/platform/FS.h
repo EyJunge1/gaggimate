@@ -43,10 +43,13 @@ class File : public Stream {
     // Print/Stream
     size_t write(uint8_t c) override { return _h && _h->fp ? fwrite(&c, 1, 1, _h->fp) : 0; }
 #ifdef HISTORY_TEST
+    inline static unsigned indexWrites = 0, indexReads = 0, indexSeeks = 0;
+    inline static bool failSeek = false;
     inline static size_t (*beforeWrite)(const char *, size_t) = nullptr;
 #endif
     size_t write(const uint8_t *buf, size_t size) override {
 #ifdef HISTORY_TEST
+        if (strstr(path(), "index.")) ++indexWrites;
         if (beforeWrite) size = beforeWrite(path(), size);
 #endif
         return _h && _h->fp ? fwrite(buf, 1, size, _h->fp) : 0;
@@ -71,7 +74,12 @@ class File : public Stream {
             ungetc(c, _h->fp);
         return c == EOF ? -1 : c;
     }
-    size_t read(uint8_t *buf, size_t size) { return _h && _h->fp ? fread(buf, 1, size, _h->fp) : 0; }
+    size_t read(uint8_t *buf, size_t size) {
+#ifdef HISTORY_TEST
+        if (strstr(path(), "index.")) ++indexReads;
+#endif
+        return _h && _h->fp ? fread(buf, 1, size, _h->fp) : 0;
+    }
     void flush() override {
         if (_h && _h->fp)
             fflush(_h->fp);
@@ -86,6 +94,10 @@ class File : public Stream {
         return 0;
     }
     bool seek(uint32_t pos, SeekMode mode = SeekSet) {
+#ifdef HISTORY_TEST
+        if (failSeek) return false;
+        if (strstr(path(), "index.")) ++indexSeeks;
+#endif
         if (!_h || !_h->fp)
             return false;
         return fseek(_h->fp, pos, mode == SeekSet ? SEEK_SET : (mode == SeekCur ? SEEK_CUR : SEEK_END)) == 0;
@@ -114,6 +126,9 @@ class File : public Stream {
 class FS {
   public:
     virtual ~FS() = default;
+#ifdef HISTORY_TEST
+    inline static const char *failRenameFrom = nullptr;
+#endif
 
     File open(const char *path, const char *mode = "r", bool create = false);
     File open(const String &path, const char *mode = "r", bool create = false) { return open(path.c_str(), mode, create); }

@@ -38,7 +38,77 @@ struct HistoryRegression {
             assert(sample.ct == temperature);
         }
     }
+    String status;
+    std::string indexBytes() {
+        auto file = history.openIndex();
+        std::string bytes(file.size(), 0);
+        assert(file && file.read(reinterpret_cast<uint8_t *>(bytes.data()), bytes.size()) == bytes.size());
+        return bytes;
+    }
+    void rebuild(const char *expected) {
+        status = "";
+        assert(!history.startAsyncRebuild());
+        history.runMaintenance();
+        assert(status == expected && !LittleFS.exists("/h/.index.tmp"));
+    }
+    void indexTests() {
+        auto original = indexBytes();
+        File::beforeWrite = [](const char *, size_t n) { return n == sizeof(ShotIndexEntry) ? n - 1 : n; };
+        rebuild("error");
+        File::beforeWrite = nullptr;
+        assert(indexBytes() == original);
+        FS::failRenameFrom = "/h/.index.tmp";
+        rebuild("error");
+        FS::failRenameFrom = nullptr;
+        assert(indexBytes() == original && !LittleFS.exists("/h/.index.bak"));
+        static std::atomic<bool> waiting{false}, release{false};
+        File::beforeWrite = [](const char *, size_t n) {
+            waiting = true;
+            while (!release)
+                std::this_thread::yield();
+            return n;
+        };
+        assert(!history.startAsyncRebuild());
+        std::thread worker([this] { history.runMaintenance(); });
+        while (!waiting)
+            std::this_thread::yield();
+        JsonDocument request, response;
+        request["tp"] = "req:history:notes:save";
+        request["id"] = "0";
+        history.handleRequest(request, response);
+        assert(response["error"] == "History busy" && indexBytes() == original);
+        queueStart(95);
+        stop();
+        release = true;
+        worker.join();
+        File::beforeWrite = nullptr;
+        assert(status == "error" && indexBytes() == original);
+        history.record();
+        ShotIndexEntry entry{};
+        assert(history.readRecentEntries(&entry, 1) == 1 && entry.id == 4);
+        rebuild("completed");
+    }
+    void benchmark() {
+        ShotLogHeader log{};
+        log.magic = SHOT_LOG_MAGIC;
+        log.version = SHOT_LOG_VERSION;
+        log.headerSize = sizeof(log);
+        unsigned id = 0;
+        for (unsigned count : {100, 500, 1000}) {
+            while (id < count) {
+                char path[40];
+                snprintf(path, sizeof(path), "/h/%06u.slog", id++);
+                auto file = LittleFS.open(path, FILE_WRITE);
+                assert(file.write(reinterpret_cast<uint8_t *>(&log), sizeof(log)) == sizeof(log));
+            }
+            File::indexReads = File::indexWrites = File::indexSeeks = 0;
+            rebuild("completed");
+            printf("%u shots: index reads=%u writes=%u seeks=%u\n", count, File::indexReads, File::indexWrites, File::indexSeeks);
+            assert(File::indexReads == 1 && File::indexWrites == count + 2 && File::indexSeeks == 1);
+        }
+    }
     void run() {
+        events.on("evt:history-rebuild-progress", [this](const Event &e) { status = e.getString("status"); });
         start(91);
         history.record();
         stop();
@@ -86,10 +156,12 @@ struct HistoryRegression {
         assert(accepted["msg"] == "Rebuild started");
         assert(history.startAsyncDeleteAll() && history.startAsyncRebuild());
         history.runMaintenance();
+        indexTests();
         assert(!history.startAsyncDeleteAll());
         assert(history.startAsyncRebuild());
         history.runMaintenance();
         assert(!LittleFS.exists("/h/000003.slog"));
+        benchmark();
     }
 };
 

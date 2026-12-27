@@ -209,11 +209,13 @@ void WebUIPlugin::setupServer() {
         .on(AsyncURIMatcher::prefix("/api/history/"), HTTP_ANY,
             [](AsyncWebServerRequest *request) { request->send(503, "text/plain", "Update in progress"); })
         .setFilter([this](AsyncWebServerRequest *) { return controller->isUpdating(); });
-    server.serveStatic("/api/history/", *fs, "/h/").setCacheControl("no-store");
-    server.on("/api/history/index.bin", HTTP_GET, [this, fs](AsyncWebServerRequest *request) {
-        // Serve the binary index file directly
-        if (fs->exists("/h/index.bin")) {
-            request->send(*fs, "/h/index.bin", "application/octet-stream");
+    server.on("/api/history/index.bin", HTTP_GET, [](AsyncWebServerRequest *request) {
+        File file = ShotHistory.openIndex();
+        if (file) {
+            auto *response = request->beginResponse("application/octet-stream", file.size(),
+                [file](uint8_t *buffer, size_t length, size_t) mutable { return file.read(buffer, length); });
+            response->addHeader("Cache-Control", "no-store");
+            request->send(response);
         } else {
             request->send(404, "text/plain", "Index not found");
         }
@@ -249,6 +251,7 @@ void WebUIPlugin::setupServer() {
         free(entries);
         request->send(response);
     });
+    server.serveStatic("/api/history/", *fs, "/h/").setCacheControl("no-store");
     server.on("/api/core-dump", HTTP_GET, [this](AsyncWebServerRequest *request) { handleCoreDumpDownload(request); });
     server.on(
         "/api/profiles/image", HTTP_ANY, [this](AsyncWebServerRequest *request) { handleProfileImage(request); }, nullptr,
