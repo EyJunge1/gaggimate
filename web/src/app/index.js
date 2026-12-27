@@ -38,7 +38,9 @@ export function onAppRendered(apiService) {
 // Asks for the firmware version on every (re)connect so the machine selector's warning stays current.
 function trackFirmwareVersion(apiService) {
   apiService.on('res:ota-settings', message => {
-    updateMachineVersion(activeMachineId.value, message.displayVersion);
+    updateMachineVersion(activeMachineId.value, message.displayVersion).catch(err =>
+      console.warn('Could not save firmware version', err),
+    );
   });
   let wasConnected = false;
   effect(() => {
