@@ -168,13 +168,14 @@ class DefaultUI {
     // Profile image: the UI task asks for an id, the profile task loads it from SD into PSRAM and hands it over.
     void loadRequestedImage();
     std::mutex imageMutex;
-    String imageWantedId;            // UI → loader
-    int imageRequest = 0;            // bumped whenever imageWantedId changes
-    uint8_t *imagePending = nullptr; // loader → UI
-    String imagePendingId;
-    std::atomic<int> imageGeneration{0}; // bumped when an image is uploaded or removed
-    int imageLoadedRequest = -1;         // loader-only
-    int imageLoadedGeneration = -1;
+    String imageWantedId;
+    uint32_t imageRequest = 0; // invalidated by navigation and image changes under imageMutex
+    unsigned imageAttempts = 0;
+    uint8_t *imagePending = nullptr;
+    void invalidateImageRequest(); // caller holds imageMutex
+    void updatePreviewImage(const String &wanted);
+    String previewImageId; // UI-only, from the same list snapshot as previewProfileInfo
+    uint32_t imageShownRequest = 0;
     lv_img_dsc_t imageDsc[2] = {};
     uint8_t imageDscIndex = 0;
     uint8_t *imageShown = nullptr; // UI-only
