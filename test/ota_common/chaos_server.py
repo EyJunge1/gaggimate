@@ -144,6 +144,15 @@ class Handler(BaseHTTPRequestHandler):
         return self.text(404, "not found")
 
     def control(self, parts, query):
+        if parts == ["error"]:
+            return self.text(500, "failed")
+        if parts == ["truncated"]:
+            self.send_response(200)
+            self.send_header("Content-Length", "10")
+            self.end_headers()
+            self.wfile.write(b"short")
+            self.close_connection = True
+            return
         if parts == ["ping"]:
             return self.text(200, "ok")
         if parts == ["reset"]:
@@ -250,6 +259,7 @@ def main():
     global STATE, VERBOSE
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--port-file")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--token-ttl", type=float, default=3600.0)
     parser.add_argument("--verbose", action="store_true")
@@ -259,7 +269,10 @@ def main():
     ThreadingHTTPServer.allow_reuse_address = True
     ThreadingHTTPServer.daemon_threads = True
     server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
-    print(f"chaos server listening on http://127.0.0.1:{args.port}", flush=True)
+    if args.port_file:
+        with open(args.port_file, "w") as ready:
+            print(server.server_port, file=ready)
+    print(f"chaos server listening on http://127.0.0.1:{server.server_port}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
