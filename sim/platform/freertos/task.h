@@ -18,8 +18,14 @@ typedef enum { eRunning = 0, eReady, eBlocked, eSuspended, eDeleted, eInvalid } 
 // Sentinel handle handed back by the no-op creators so isTaskHealthy() passes.
 #define GM_SIM_TASK_HANDLE (reinterpret_cast<TaskHandle_t>(0x1))
 
+#ifdef HISTORY_TEST
+inline bool failTaskCreation = false;
+#endif
 static inline BaseType_t xTaskCreatePinnedToCore(TaskFunction_t fn, const char *name, uint32_t stack, void *param,
                                                  UBaseType_t prio, TaskHandle_t *handle, BaseType_t core) {
+#ifdef HISTORY_TEST
+    if (failTaskCreation) return pdFAIL;
+#endif
     (void)fn;
     (void)name;
     (void)stack;

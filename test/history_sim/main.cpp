@@ -76,6 +76,20 @@ struct HistoryRegression {
         history.record();
         check("/h/000002.slog", 1, 920);
         check("/h/000003.slog", 1, 940);
+        JsonDocument request, rejected, accepted;
+        request["tp"] = "req:history:rebuild";
+        failTaskCreation = true;
+        history.handleRequest(request, rejected);
+        assert(!rejected["error"].isNull() && rejected["msg"].isNull());
+        failTaskCreation = false;
+        history.handleRequest(request, accepted);
+        assert(accepted["msg"] == "Rebuild started");
+        assert(history.startAsyncDeleteAll() && history.startAsyncRebuild());
+        history.runMaintenance();
+        assert(!history.startAsyncDeleteAll());
+        assert(history.startAsyncRebuild());
+        history.runMaintenance();
+        assert(!LittleFS.exists("/h/000003.slog"));
     }
 };
 

@@ -37,11 +37,8 @@ class ShotHistoryPlugin : public Plugin {
     bool deleteAllHistory(size_t &deleted);
     // Runs deleteAllHistory on its own task and reports via evt:history-delete-all; returns an error text when refused
     const char *startAsyncDeleteAll();
-    // Body of the delete-all task; the simulator spawns no tasks and pumps it from its main loop
-    void runDeleteAll();
-    bool isDeleteAllInProgress() const { return deleteAllInProgress; }
-    void rebuildIndex();
-    void startAsyncRebuild();
+    const char *startAsyncRebuild();
+    void runMaintenance(); // also pumped by the single-threaded simulator
     bool ensureIndexExists();
 
     // Read up to maxCount most recent non-deleted index entries, newest first.
@@ -125,9 +122,11 @@ class ShotHistoryPlugin : public Plugin {
     uint32_t flowSumScaled = 0;     // sum of positive sample.fl (ml/s * 100)
     uint32_t positiveFlowCount = 0;
 
-    // Async rebuild state
-    bool rebuildInProgress = false;
-    std::atomic<bool> deleteAllInProgress{false};
+    enum class Job { Idle, Rebuild, DeleteAll };
+    std::atomic<Job> job{Job::Idle};
+    const char *schedule(Job requested);
+    void rebuildIndex();
+    void runDeleteAll();
 
     xTaskHandle taskHandle;
     void flushBuffer();

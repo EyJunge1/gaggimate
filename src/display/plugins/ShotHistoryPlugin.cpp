@@ -110,8 +110,6 @@ void ShotHistoryPlugin::setup(Controller *c, PluginManager *pm) {
     observe("controller:volumetric-measurement:scale-flow:change", &Measurements::scaleFlow);
     observe("boiler:currentTemperature:change", &Measurements::temperature);
     observe("pump:puck-resistance:change", &Measurements::resistance);
-    // Initialize rebuild state
-    rebuildInProgress = false;
     // Leftover from the abandoned separate recent-shots index; aggregates now live in index.bin.
     if (fs->exists("/h/recent.bin")) {
         fs->remove("/h/recent.bin");
@@ -685,9 +683,11 @@ void ShotHistoryPlugin::handleRequest(JsonDocument &request, JsonDocument &respo
 
         response["msg"] = "Ok";
     } else if (type == "req:history:rebuild") {
-        // Rebuild is now handled asynchronously by WebUIPlugin
-        // This path shouldn't be reached, but handle it just in case
-        response["msg"] = "Use async rebuild";
+        if (const char *error = startAsyncRebuild()) {
+            response["error"] = error;
+        } else {
+            response["msg"] = "Rebuild started";
+        }
     }
 }
 
@@ -971,28 +971,41 @@ bool ShotHistoryPlugin::deleteAllHistory(size_t &deleted) {
     return true;
 }
 
-const char *ShotHistoryPlugin::startAsyncDeleteAll() {
+const char *ShotHistoryPlugin::startAsyncDeleteAll() { return schedule(Job::DeleteAll); }
+const char *ShotHistoryPlugin::startAsyncRebuild() { return schedule(Job::Rebuild); }
+
+const char *ShotHistoryPlugin::schedule(Job requested) {
+    Job idle = Job::Idle;
+    if (!job.compare_exchange_strong(idle, requested))
+        return "History maintenance in progress";
     if (recorderBusy) {
+        job = Job::Idle;
         return "Recording in progress";
     }
-    if (rebuildInProgress) {
-        return "Rebuild in progress";
-    }
-    if (deleteAllInProgress.exchange(true)) {
-        return "Delete in progress";
-    }
-    // Own task: unlinking hundreds of files would overrun the task watchdog on the AsyncTCP task
-    BaseType_t created = xTaskCreatePinnedToCore(
-        [](void *param) {
-            static_cast<ShotHistoryPlugin *>(param)->runDeleteAll();
-            vTaskDelete(NULL);
-        },
-        "ShotHistoryDelete", configMINIMAL_STACK_SIZE * 8, this, 1, NULL, 0);
-    if (created != pdPASS) {
-        deleteAllInProgress = false;
-        return "Delete failed";
+    if (xTaskCreatePinnedToCore(
+            [](void *param) {
+                static_cast<ShotHistoryPlugin *>(param)->runMaintenance();
+                vTaskDelete(nullptr);
+            },
+            "ShotHistoryMaintenance", configMINIMAL_STACK_SIZE * 8, this, 1, nullptr, 0) != pdPASS) {
+        job = Job::Idle;
+        return "History task creation failed";
     }
     return nullptr;
+}
+
+void ShotHistoryPlugin::runMaintenance() {
+    switch (job.load()) {
+    case Job::Idle:
+        return;
+    case Job::DeleteAll:
+        runDeleteAll();
+        break;
+    case Job::Rebuild:
+        rebuildIndex();
+        break;
+    }
+    job = Job::Idle;
 }
 
 void ShotHistoryPlugin::runDeleteAll() {
@@ -1005,7 +1018,6 @@ void ShotHistoryPlugin::runDeleteAll() {
         doneEvent.setInt("deleted", static_cast<int>(deleted));
         pluginManager->trigger(doneEvent);
     }
-    deleteAllInProgress = false;
 }
 
 size_t ShotHistoryPlugin::readRecentEntries(ShotIndexEntry *outEntries, size_t maxCount) {
@@ -1036,44 +1048,6 @@ size_t ShotHistoryPlugin::readRecentEntries(ShotIndexEntry *outEntries, size_t m
 
     indexFile.close();
     return found;
-}
-
-void ShotHistoryPlugin::startAsyncRebuild() {
-    if (deleteAllInProgress) {
-        ESP_LOGW("ShotHistoryPlugin", "Delete-all in progress, ignoring rebuild request");
-        // The request was already acked, so end the client's progress view
-        if (pluginManager) {
-            Event errorEvent;
-            errorEvent.id = "evt:history-rebuild-progress";
-            errorEvent.setInt("total", 0);
-            errorEvent.setInt("current", 0);
-            errorEvent.setString("status", "error");
-            pluginManager->trigger(errorEvent);
-        }
-        return;
-    }
-    if (!rebuildInProgress) {
-        rebuildInProgress = true; // Set immediately to prevent multiple rebuilds
-        ESP_LOGI("ShotHistoryPlugin", "Starting immediate async rebuild task");
-
-        // Create a dedicated task for rebuild instead of using the existing loop
-        xTaskCreatePinnedToCore(
-            [](void *param) {
-                auto *plugin = static_cast<ShotHistoryPlugin *>(param);
-                ESP_LOGI("ShotHistoryPlugin", "Rebuild task started");
-                plugin->rebuildIndex();
-                plugin->rebuildInProgress = false;
-                ESP_LOGI("ShotHistoryPlugin", "Rebuild task completed");
-                vTaskDelete(NULL); // Delete this task when done
-            },
-            "ShotHistoryRebuild",
-            configMINIMAL_STACK_SIZE * 8, // Larger stack for file operations
-            this,
-            2, // Higher priority than normal
-            NULL, 0);
-    } else {
-        ESP_LOGW("ShotHistoryPlugin", "Rebuild already in progress, ignoring request");
-    }
 }
 
 void ShotHistoryPlugin::rebuildIndex() {
