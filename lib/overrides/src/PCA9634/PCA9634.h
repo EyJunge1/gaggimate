@@ -198,6 +198,7 @@ class PCA9634 {
   private:
     //  DIRECT CONTROL
     uint8_t writeRegister(uint8_t reg, uint8_t value); //  returns error status.
+    bool readRegister(uint8_t reg, uint8_t &value);
     uint8_t readRegister(uint8_t reg);
 
     uint8_t _address;

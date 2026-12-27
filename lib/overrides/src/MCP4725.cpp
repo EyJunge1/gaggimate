@@ -32,8 +32,14 @@ bool MCP4725::begin() {
     if (!isConnected())
         return false;
 
-    _lastValue = readDAC();
-    _powerDownMode = readPowerDownModeDAC();
+    const uint16_t value = readDAC();
+    if (value == UINT16_MAX)
+        return false;
+    const uint8_t mode = readPowerDownModeDAC();
+    if (mode == UINT8_MAX)
+        return false;
+    _lastValue = value;
+    _powerDownMode = mode;
     return true;
 }
 
@@ -78,8 +84,8 @@ float MCP4725::getVoltage() { return getValue() * (_maxVoltage / MCP4725_MAXVALU
 int MCP4725::writeDAC(const uint16_t value, const bool EEPROM) {
     if (value > MCP4725_MAXVALUE)
         return MCP4725_VALUE_ERROR;
-    while (!ready())
-        ;
+    if (!_waitReady())
+        return MCP4725_REG_ERROR;
     int rv = _writeRegisterMode(value, EEPROM ? MCP4725_DACEEPROM : MCP4725_DAC);
     if (rv == 0)
         _lastValue = value;
@@ -91,15 +97,27 @@ int MCP4725::writeDAC(const uint16_t value, const bool EEPROM) {
 bool MCP4725::ready() {
     yield();
     uint8_t buffer[1];
-    _readRegister(buffer, 1);
-    return ((buffer[0] & 0x80) > 0);
+    return _readRegister(buffer, 1) && (buffer[0] & 0x80);
+}
+
+bool MCP4725::_waitReady() {
+    // EEPROM programming takes up to 50 ms; leave margin and handle millis() wrap.
+    const uint32_t start = millis();
+    do {
+        uint8_t status;
+        if (!_readRegister(&status, 1))
+            return false;
+        if (status & 0x80)
+            return true;
+        delay(1);
+    } while (static_cast<uint32_t>(millis() - start) < 100);
+    return false;
 }
 
 uint16_t MCP4725::readDAC() {
-    while (!ready())
-        ;
     uint8_t buffer[3];
-    _readRegister(buffer, 3);
+    if (!_waitReady() || !_readRegister(buffer, sizeof(buffer)))
+        return UINT16_MAX;
     uint16_t value = buffer[1];
     value = value << 4;
     value = value + (buffer[2] >> 4);
@@ -107,10 +125,9 @@ uint16_t MCP4725::readDAC() {
 }
 
 uint16_t MCP4725::readEEPROM() {
-    while (!ready())
-        ;
     uint8_t buffer[5];
-    _readRegister(buffer, 5);
+    if (!_waitReady() || !_readRegister(buffer, sizeof(buffer)))
+        return UINT16_MAX;
     uint16_t value = buffer[3] & 0x0F;
     value = value << 8;
     value = value + buffer[4];
@@ -123,24 +140,26 @@ uint32_t MCP4725::getLastWriteEEPROM() { return _lastWriteEEPROM; };
 //  (false) DAC or
 //  (true) DAC & EEPROM,
 int MCP4725::writePowerDownMode(const uint8_t PDM, const bool EEPROM) {
-    _powerDownMode = (PDM & 0x03); // mask PDM bits only (written later low level)
-    return writeDAC(_lastValue, EEPROM);
+    const uint8_t previous = _powerDownMode;
+    _powerDownMode = PDM & 0x03;
+    const int result = writeDAC(_lastValue, EEPROM);
+    if (result != MCP4725_OK)
+        _powerDownMode = previous;
+    return result;
 }
 
 uint8_t MCP4725::readPowerDownModeEEPROM() {
-    while (!ready())
-        ;
     uint8_t buffer[4];
-    _readRegister(buffer, 4);
+    if (!_waitReady() || !_readRegister(buffer, sizeof(buffer)))
+        return UINT8_MAX;
     uint8_t value = (buffer[3] >> 5) & 0x03;
     return value;
 }
 
 uint8_t MCP4725::readPowerDownModeDAC() {
-    while (!ready())
-        ; //  TODO needed?
     uint8_t buffer[1];
-    _readRegister(buffer, 1);
+    if (!_waitReady() || !_readRegister(buffer, sizeof(buffer)))
+        return UINT8_MAX;
     uint8_t value = (buffer[0] >> 1) & 0x03;
     return value;
 }
@@ -150,7 +169,12 @@ uint8_t MCP4725::readPowerDownModeDAC() {
 //  need to reflect this in cached value
 int MCP4725::powerOnReset() {
     int rv = _generalCall(MCP4725_GC_RESET);
-    _lastValue = readDAC(); //  update cache to actual value;
+    if (rv != MCP4725_OK)
+        return rv;
+    const uint16_t value = readDAC();
+    if (value == UINT16_MAX)
+        return MCP4725_REG_ERROR;
+    _lastValue = value;
     return rv;
 }
 
@@ -159,7 +183,12 @@ int MCP4725::powerOnReset() {
 //  need to reflect this in cached value
 int MCP4725::powerOnWakeUp() {
     int rv = _generalCall(MCP4725_GC_WAKEUP);
-    _powerDownMode = readPowerDownModeDAC(); //  update to actual value;
+    if (rv != MCP4725_OK)
+        return rv;
+    const uint8_t mode = readPowerDownModeDAC();
+    if (mode == UINT8_MAX)
+        return MCP4725_REG_ERROR;
+    _powerDownMode = mode;
     return rv;
 }
 
@@ -193,19 +222,16 @@ int MCP4725::_writeRegisterMode(const uint16_t value, uint8_t reg) {
 
 //  PAGE 20 DATASHEET
 //  typical 3 or 5 bytes
-uint8_t MCP4725::_readRegister(uint8_t *buffer, const uint8_t length) {
-    _wire->beginTransmission(_deviceAddress);
-    int rv = _wire->endTransmission();
-    if (rv != 0)
-        return 0; //  error
-
-    //  readBytes will always be equal or smaller to length
-    uint8_t readBytes = _wire->requestFrom(_deviceAddress, length);
-    uint8_t cnt = 0;
-    while (cnt < readBytes) {
-        buffer[cnt++] = _wire->read();
+bool MCP4725::_readRegister(uint8_t *buffer, const uint8_t length) {
+    if (!isConnected() || _wire->requestFrom(_deviceAddress, length) != length)
+        return false;
+    for (uint8_t i = 0; i < length; ++i) {
+        const int value = _wire->read();
+        if (value < 0)
+            return false;
+        buffer[i] = static_cast<uint8_t>(value);
     }
-    return readBytes;
+    return true;
 }
 
 //  name comes from datasheet
