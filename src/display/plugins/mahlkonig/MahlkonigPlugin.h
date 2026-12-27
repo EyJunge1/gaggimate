@@ -51,7 +51,8 @@ class MahlkonigPlugin : public Plugin {
     uint32_t extractionMs = 0;
     float shotWeight = 0.0f;
     float lastScaleWeight = 0.0f;
-    uint32_t savedShotId = 0;
+    uint32_t expectedShotId = 0;
+    bool historySaved = false; // zero is a valid history ID
 
     bool startRequested = false;
     unsigned long startRequestedAt = 0;

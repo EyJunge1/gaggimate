@@ -42,14 +42,16 @@ void MahlkonigPlugin::setup(Controller *_controller, PluginManager *_pluginManag
                       [this](Event const &event) { registerWsHandlers(event.getPointer<WebSocketHandler>("ws")); });
     pluginManager->on("controller:brew:start", [this](Event const &) { onBrewStart(); });
     pluginManager->on("controller:brew:end", [this](Event const &) { onBrewEnd(); });
-    pluginManager->on("controller:volumetric-measurement:bluetooth:change", [this](Event const &event) {
+    pluginManager->on("controller:volumetric-measurement:active:change", [this](Event const &event) {
         std::lock_guard<std::mutex> lock(mutex);
-        lastScaleWeight = event.getFloat("value");
+        if (phase == Phase::BREWING || phase == Phase::SETTLING)
+            lastScaleWeight = event.getFloat("value");
     });
     pluginManager->on("evt:history-shot-saved", [this](Event const &event) {
         std::lock_guard<std::mutex> lock(mutex);
-        if (phase != Phase::IDLE)
-            savedShotId = static_cast<uint32_t>(event.getInt("id"));
+        if ((phase == Phase::BREWING || phase == Phase::SETTLING) &&
+            static_cast<uint32_t>(event.getInt("id")) == expectedShotId)
+            historySaved = true;
     });
 }
 
@@ -236,7 +238,9 @@ void MahlkonigPlugin::onBrewStart() {
     brewStartedAt = now;
     extractionMs = 0;
     shotWeight = 0.0f;
-    savedShotId = 0;
+    lastScaleWeight = 0.0f;
+    expectedShotId = controller->getSettings().getHistoryIndex();
+    historySaved = false;
     shotIsGrinderStarted = startRequestedAt != 0 && now - startRequestedAt < GRINDER_START_WINDOW_MS;
     startRequestedAt = 0;
 }
@@ -266,7 +270,7 @@ void MahlkonigPlugin::loop() {
         pendingTargetWeight = 0.0f;
         profileId = pendingProfileId;
         pendingProfileId = "";
-        if (phase == Phase::SETTLING && (savedShotId != 0 || now - phaseSince > SETTLE_TIMEOUT_MS))
+        if (phase == Phase::SETTLING && (historySaved || now - phaseSince > SETTLE_TIMEOUT_MS))
             finishShot(now);
         else if (phase == Phase::FINISHING && now - phaseSince > gbs::SHOT_DONE_VISIBLE_MS)
             phase = Phase::IDLE;
@@ -282,17 +286,13 @@ void MahlkonigPlugin::loop() {
 
 void MahlkonigPlugin::finishShot(unsigned long now) {
     float weight = 0.0f;
-    if (savedShotId != 0) {
+    if (historySaved) {
         ShotIndexEntry entry{};
-        if (ShotHistory.readRecentEntries(&entry, 1) == 1 && entry.id == savedShotId)
+        if (ShotHistory.readRecentEntries(&entry, 1) == 1 && entry.id == expectedShotId)
             weight = entry.volume / 10.0f;
     }
     if (!isUsable(weight))
         weight = lastScaleWeight;
-    if (!isUsable(weight))
-        weight = controller->getCurrentCoffeeVolume();
-    if (!isUsable(weight))
-        weight = recipeWeight;
     shotWeight = isUsable(weight) ? weight : 0.0f;
     phase = Phase::FINISHING;
     phaseSince = now;
