@@ -85,6 +85,7 @@ String notesPath(uint32_t id) { return "/h/" + padId(String(id)) + ".json"; }
 
 // Firmware since the shot index (#449) keyed notes by the unpadded id the web UI sends
 String legacyNotesPath(uint32_t id) { return "/h/" + String(id) + ".json"; }
+constexpr char RECORDING[] = "/h/.recording.tmp";
 constexpr char INDEX[] = "/h/index.bin";
 constexpr char TEMP[] = "/h/.index.tmp";
 constexpr char BACKUP[] = "/h/.index.bak";
@@ -169,6 +170,7 @@ void ShotHistoryPlugin::setup(Controller *c, PluginManager *pm) {
     }
     recover(*fs, INDEX, BACKUP);
     removeIfPresent(*fs, TEMP);
+    removeIfPresent(*fs, RECORDING);
     pm->on("controller:brew:start", [this](const Event &) { enqueue(Command::Start); });
     pm->on("controller:brew:end", [this](const Event &) { enqueue(Command::End); });
     pm->on("controller:brew:clear", [this](const Event &) { enqueue(Command::Clear); });
@@ -375,12 +377,17 @@ void ShotHistoryPlugin::finish(unsigned long at) {
             discardRecording();
             return;
         }
-        currentFile.flush();
-        if (currentFile.size() != sizeof(header) + sampleCount * sizeof(ShotLogSample)) {
+        currentFile.close();
+        // Arduino flush/close have no error result. Check the persisted header and length.
+        File check = fs->open(RECORDING);
+        ShotLogHeader persisted{};
+        const bool valid = check && check.size() == sizeof(header) + uint64_t(sampleCount) * sizeof(ShotLogSample) &&
+                           readRecord(check, persisted) && !memcmp(&persisted, &header, sizeof(header));
+        check.close();
+        if (!valid || (header.durationMs > 7500 && !fs->rename(RECORDING, logPath(activeId)))) {
             discardRecording();
             return;
         }
-        currentFile.close();
         isFileOpen = false;
         // This event tares the scale. Never tare a successor already brewing.
         bool restarted = false;
@@ -395,7 +402,7 @@ void ShotHistoryPlugin::finish(unsigned long at) {
         activeId = -1;
         unsigned long duration = header.durationMs;
         if (duration <= 7500) { // Exclude failed shots and flushes
-            fs->remove("/h/" + currentId + ".slog");
+            fs->remove(RECORDING);
         } else {
             controller->getSettings().setHistoryIndex(currentId.toInt() + 1);
 
@@ -514,7 +521,7 @@ void ShotHistoryPlugin::startRecording(const Command &cmd) {
     if (!fs->exists("/h")) {
         fs->mkdir("/h");
     }
-    currentFile = fs->open("/h/" + currentId + ".slog", FILE_WRITE);
+    currentFile = fs->open(RECORDING, FILE_WRITE);
     if (currentFile) {
         activeId = id;
         lock.unlock();
@@ -872,7 +879,7 @@ void ShotHistoryPlugin::discardRecording() {
     std::lock_guard<std::mutex> lock(storage);
     currentFile.close();
     isFileOpen = recording = extendedRecording = false;
-    fs->remove(logPath(activeId));
+    fs->remove(RECORDING);
     activeId = -1;
 }
 

@@ -88,6 +88,48 @@ struct HistoryRegression {
         assert(history.readRecentEntries(&entry, 1) == 1 && entry.id == 4);
         rebuild("completed");
     }
+    unsigned saved = 0;
+    void writeTests() {
+        const unsigned before = saved;
+        auto bytes = indexBytes();
+        // Placeholder, final sample buffer, patched header, index header/entry/count.
+        static unsigned failAt, writes;
+        for (unsigned failure : {1u, 2u, 3u, 4u, 5u, 10u, 11u}) {
+            failAt = failure;
+            writes = 0;
+            File::beforeWrite = [](const char *, size_t n) { return ++writes == failAt ? n - 1 : n; };
+            start(91);
+            stop();
+            history.record();
+            File::beforeWrite = nullptr;
+            assert(writes == failure && saved == before && indexBytes() == bytes);
+            assert(!LittleFS.exists("/h/.recording.tmp") && !LittleFS.exists("/h/.index.tmp"));
+        }
+        File::failSeek = true;
+        start(91);
+        stop();
+        history.record();
+        File::failSeek = false;
+        FS::failRenameFrom = "/h/.recording.tmp";
+        start(91);
+        stop();
+        history.record();
+        FS::failRenameFrom = nullptr;
+        start(91);
+        File::beforeWrite = [](const char *, size_t) -> size_t { return 0; };
+        for (int i = 0; i < 150; ++i)
+            history.record();
+        stop();
+        history.record();
+        File::beforeWrite = nullptr;
+        assert(!history.isFileOpen && history.activeId == -1 && saved == before && indexBytes() == bytes);
+        assert(!LittleFS.exists("/h/.recording.tmp") && !LittleFS.exists("/h/000009.slog"));
+        rebuild("completed");
+        start(91);
+        stop();
+        history.record();
+        assert(saved == before + 1);
+    }
     void benchmark() {
         ShotLogHeader log{};
         log.magic = SHOT_LOG_MAGIC;
@@ -108,6 +150,7 @@ struct HistoryRegression {
         }
     }
     void run() {
+        events.on("evt:history-shot-saved", [this](const Event &) { ++saved; });
         events.on("evt:history-rebuild-progress", [this](const Event &e) { status = e.getString("status"); });
         start(91);
         history.record();
@@ -157,6 +200,7 @@ struct HistoryRegression {
         assert(history.startAsyncDeleteAll() && history.startAsyncRebuild());
         history.runMaintenance();
         indexTests();
+        writeTests();
         assert(!history.startAsyncDeleteAll());
         assert(history.startAsyncRebuild());
         history.runMaintenance();
