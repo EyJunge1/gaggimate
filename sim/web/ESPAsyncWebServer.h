@@ -72,6 +72,18 @@ class AsyncWebServer;
 class AsyncWebServerRequest {
   public:
     AsyncWebServerRequest(int fd, AsyncWebServer *server) : _fd(fd), _server(server) {}
+    ~AsyncWebServerRequest() {
+        if (_disconnect)
+            _disconnect();
+    }
+    void onDisconnect(std::function<void()> callback) { _disconnect = callback; }
+    std::function<void()> _disconnect;
+    void setAttribute(const char *name, bool value) { _attributes[name] = value; }
+    bool getAttribute(const char *name, bool fallback) const {
+        auto it = _attributes.find(name);
+        return it == _attributes.end() ? fallback : it->second;
+    }
+    std::map<std::string, bool> _attributes;
 
     const String &url() const { return _url; }
     int method() const { return _method; }

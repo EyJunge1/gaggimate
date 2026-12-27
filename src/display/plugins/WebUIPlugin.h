@@ -10,6 +10,7 @@
 #include <ArduinoJson.h>
 #include <ESPAsyncWebServer.h>
 #include <display/core/Plugin.h>
+#include <display/plugins/ProfileImageUpload.h>
 #include <display/plugins/WebSocketHandler.h>
 #include <display/util/PsramAllocator.h>
 
@@ -83,10 +84,7 @@ class WebUIPlugin : public Plugin {
     bool pluginHooksRegistered = false;
     String updateComponent = "";
 
-    // One upload at a time; a new upload takes over a stale one whose client went away.
-    AsyncWebServerRequest *imageUploadRequest = nullptr;
-    File imageUploadFile;
-    String imageUploadError;
+    profile_image::Upload<File, String> imageUpload;
 };
 
 #endif // WEBUIPLUGIN_H
