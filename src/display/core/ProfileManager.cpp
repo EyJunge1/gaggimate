@@ -1,4 +1,5 @@
 #include "ProfileManager.h"
+#include "ProfileStorage.h"
 #include <ArduinoJson.h>
 #include <display/core/ProfileImage.h>
 #include <display/core/system_profiles.h>
@@ -135,7 +136,8 @@ void ProfileManager::migrate(const std::vector<String> &existingProfiles) {
 }
 
 std::vector<String> ProfileManager::listProfiles() {
-    std::vector<String> uuids;
+    std::lock_guard<std::mutex> guard(storageMutex);
+    std::vector<String> uuids, pending;
     File root = _fs->open(_dir);
     if (!root || !root.isDirectory()) {
         if (root)
@@ -146,7 +148,11 @@ std::vector<String> ProfileManager::listProfiles() {
     File file = root.openNextFile();
     while (file) {
         String name = file.name();
-        if (name.endsWith(".json") && !fs_util::isHiddenPath(name)) {
+        if (!file.isDirectory() && (name.endsWith(".json.bak") || name.endsWith(".json.tmp")) && !fs_util::isHiddenPath(name)) {
+            const String id = name.substring(name.lastIndexOf('/') + 1, name.lastIndexOf(".json"));
+            if (std::find(pending.begin(), pending.end(), id) == pending.end())
+                pending.push_back(id);
+        } else if (name.endsWith(".json") && !fs_util::isHiddenPath(name)) {
             int start = name.lastIndexOf('/') + 1;
             int end = name.lastIndexOf('.');
             uuids.push_back(name.substring(start, end));
@@ -159,6 +165,15 @@ std::vector<String> ProfileManager::listProfiles() {
     // loadProfile open() calls to fail silently — the root cause of profiles
     // disappearing from the UI once the user has many of them on SD/SPIFFS.
     root.close();
+
+    // Recover only after closing the directory: FAT enumeration is unstable across renames.
+    for (const auto &id : pending) {
+        const String path = profilePath(id);
+        if (!profile_storage::recover(*_fs, path))
+            ESP_LOGW("ProfileManager", "Recovery pending for %s", id.c_str());
+        if (_fs->exists(profile_storage::readable(*_fs, path)) && std::find(uuids.begin(), uuids.end(), id) == uuids.end())
+            uuids.push_back(id);
+    }
 
     std::vector<String> ordered;
     auto stored = _settings.getProfileOrder();
@@ -177,7 +192,8 @@ std::vector<String> ProfileManager::listProfiles() {
 }
 
 bool ProfileManager::loadProfile(const String &uuid, Profile &outProfile) {
-    File file = _fs->open(profilePath(uuid), "r");
+    std::lock_guard<std::mutex> guard(storageMutex);
+    File file = _fs->open(profile_storage::readable(*_fs, profilePath(uuid)), "r");
     if (!file)
         return false;
 
@@ -196,48 +212,34 @@ bool ProfileManager::loadProfile(const String &uuid, Profile &outProfile) {
     return true;
 }
 
-bool ProfileManager::saveProfile(Profile &profile) {
-    if (!ensureDirectory())
-        return false;
-    bool isNew = false;
-
-    if (profile.id == nullptr || profile.id.isEmpty()) {
+bool ProfileManager::saveProfile(Profile &profile, bool selectAfterSave) {
+    const bool isNew = profile.id.isEmpty();
+    if (isNew)
         profile.id = generateShortID();
-        isNew = true;
-    }
 
     if (isSystemProfile(profile.id))
         profile.utility = true;
 
     ESP_LOGI("ProfileManager", "Saving profile %s", profile.id.c_str());
 
-    // Write a temp file and rename it over the profile, so a failed or interrupted write never truncates the old one.
-    const String path = profilePath(profile.id);
-    const String tmpPath = path + ".tmp";
-    File file = _fs->open(tmpPath, "w");
-    if (!file)
-        return false;
-
-    JsonDocument doc(&psramAllocator);
-    JsonObject obj = doc.to<JsonObject>();
-    writeProfile(obj, profile);
-
-    bool ok = serializeJson(doc, file) > 0;
-    file.close();
-    // FAT (SD card) cannot rename onto an existing file, LittleFS can; remove first only if the plain rename fails.
-    ok = ok && (_fs->rename(tmpPath, path) || (_fs->remove(path) && _fs->rename(tmpPath, path)));
-    if (!ok && _fs->exists(path)) // keep the temp file if the old profile is already gone
-        _fs->remove(tmpPath);
-    if (profile.id == selectedProfile.id) {
-        selectedProfile = Profile{};
-        loadSelectedProfile(selectedProfile);
+    const String id = profile.id; // profile may alias selectedProfile, which selectProfile replaces
+    {
+        std::lock_guard<std::mutex> guard(storageMutex);
+        JsonDocument doc(&psramAllocator);
+        JsonObject obj = doc.to<JsonObject>();
+        writeProfile(obj, profile);
+        if (id.isEmpty() || !ensureDirectory() || !profile_storage::replace(*_fs, profilePath(id), doc)) {
+            ESP_LOGE("ProfileManager", "Failed to save profile %s", id.c_str());
+            if (isNew)
+                profile.id = "";
+            return false;
+        }
     }
-    selectProfile(_settings.getSelectedProfile());
-    _plugin_manager->trigger("profiles:profile:save", "id", profile.id);
-    if (isNew) {
-        addFavoritedProfile(profile.id);
-    }
-    return ok;
+    selectProfile(selectAfterSave ? id : _settings.getSelectedProfile());
+    _plugin_manager->trigger("profiles:profile:save", "id", id);
+    if (isNew)
+        addFavoritedProfile(id);
+    return true;
 }
 
 bool ProfileManager::deleteProfile(const String &uuid) {
@@ -249,6 +251,12 @@ bool ProfileManager::deleteProfile(const String &uuid) {
         ESP_LOGW("ProfileManager", "Refusing to delete selected profile %s", uuid.c_str());
         return false;
     }
+    {
+        std::lock_guard<std::mutex> guard(storageMutex);
+        const String path = profilePath(uuid);
+        if (!profile_storage::recover(*_fs, path) || !_fs->remove(path))
+            return false;
+    }
     removeFavoritedProfile(uuid);
     if (_settings.getStartupProfile() == uuid) {
         _settings.setStartupProfile("");
@@ -256,10 +264,13 @@ bool ProfileManager::deleteProfile(const String &uuid) {
     if (hasProfileImage(uuid)) {
         _fs->remove(profile_image::path(uuid));
     }
-    return _fs->remove(profilePath(uuid));
+    return true;
 }
 
-bool ProfileManager::profileExists(const String &uuid) { return _fs->exists(profilePath(uuid)); }
+bool ProfileManager::profileExists(const String &uuid) {
+    std::lock_guard<std::mutex> guard(storageMutex);
+    return _fs->exists(profile_storage::readable(*_fs, profilePath(uuid)));
+}
 
 bool ProfileManager::hasProfileImage(const String &uuid) {
     return profile_image::isValidId(uuid) && _fs->exists(profile_image::path(uuid));

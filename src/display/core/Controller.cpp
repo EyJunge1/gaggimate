@@ -1483,15 +1483,13 @@ void Controller::onOTAUpdate() {
     updating = true;
 }
 
-void Controller::onProfileSave() const { profileManager->saveProfile(profileManager->getSelectedProfile()); }
+bool Controller::onProfileSave() const { return profileManager->saveProfile(profileManager->getSelectedProfile()); }
 
-void Controller::onProfileSaveAsNew() {
-    Profile &profile = profileManager->getSelectedProfile();
-    profile.label = "Copy of " + profileManager->getSelectedProfile().label;
-    profile.id = generateShortID();
-    settings.setSelectedProfile(profile.id);
-    profileManager->saveProfile(profileManager->getSelectedProfile());
-    profileManager->addFavoritedProfile(profile.id);
+bool Controller::onProfileSaveAsNew() {
+    Profile copy = profileManager->getSelectedProfile();
+    copy.label = "Copy of " + copy.label;
+    copy.id = "";
+    return profileManager->saveProfile(copy, true);
 }
 
 void Controller::onVolumetricMeasurement(double measurement, VolumetricMeasurementSource source) {
