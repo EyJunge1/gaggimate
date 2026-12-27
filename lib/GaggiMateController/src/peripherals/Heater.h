@@ -1,10 +1,12 @@
 #ifndef HEATER_H
 #define HEATER_H
 #include "Autotune/Autotune.h"
-#include "Max31855Thermocouple.h"
+
 #include "TemperatureSensor.h"
 #include <SimplePID/SimplePID.h>
 #include <atomic>
+#include <cstdint>
+#include <functional>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <memory>
@@ -48,6 +50,7 @@ class Heater {
     void setupAutotune(int testTimeSec, int windowSize, int heaterWattage);
     void loopPid();
     void loopAutotune();
+    bool checkAutotuneSafety();
     float softPwm(uint32_t windowSize);
     void requestOutput(bool on);
     void writeOutput(bool on);

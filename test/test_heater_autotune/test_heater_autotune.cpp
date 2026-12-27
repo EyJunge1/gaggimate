@@ -1,0 +1,177 @@
+#include <algorithm>
+#include <cmath>
+#include <freertos/task.h>
+#include <unity.h>
+
+static uint32_t nowMs;
+static bool relay, everOn;
+static TaskFunction_t heaterTask;
+static TickType_t nextWake;
+struct EndOfIteration {};
+
+unsigned long millis() { return nowMs; }
+unsigned long micros() { return nowMs * 1000UL; }
+void delay(uint32_t ms) { nowMs += ms; }
+static void digitalWrite(int, bool on) {
+    relay = on;
+    everOn |= on;
+}
+static void pinMode(int, int) {}
+#define OUTPUT 1
+#define HIGH 1
+#define LOW 0
+#define PI 3.14159265358979f
+#define ESP_LOGV(...)
+#define ESP_LOGI(...)
+#define ESP_LOGW(...)
+#define ESP_LOGE(...)
+template <typename T> static T constrain(T v, T lo, T hi) { return std::clamp(v, lo, hi); }
+
+// Capture the real task and stop at its first scheduler call.
+#define xTaskCreate(fn, ...) heaterTask = fn
+static void captureWake(TickType_t *base, TickType_t interval) {
+    nextWake = *base + interval;
+    throw EndOfIteration{};
+}
+#define xTaskDelayUntil captureWake
+#include "Autotune/Autotune.cpp"
+#include "SimplePID/SimplePID.cpp"
+#include "peripherals/Heater.cpp"
+#include "peripherals/HeaterCoordinator.cpp"
+
+float TemperatureSensor::read() { return 30.0f; }
+bool TemperatureSensor::isErrorState() { return false; }
+void TemperatureSensor::setup() {}
+
+struct Sensor : TemperatureSensor {
+    uint32_t changeAt = UINT32_MAX;
+    float changedValue = 30.0f;
+    bool fault = false;
+    bool ramp = false;
+    uint32_t readCost = 0;
+    bool isErrorState() override { return fault && nowMs >= changeAt; }
+    float read() override {
+        nowMs += readCost;
+        if (ramp) {
+            const int sample = nowMs / 999;
+            return 30.0f + std::min(changedValue, 4.0f * std::max(0, sample - 4));
+        }
+        return nowMs >= changeAt ? changedValue : 30.0f;
+    }
+};
+
+struct Fixture {
+    Sensor sensor;
+    int errors = 0, failures = 0, results = 0;
+    bool relayAtError = false;
+    float kp = 0, kff = -1;
+    Heater heater{&sensor, 1,
+                  [this] {
+                      relayAtError = relay;
+                      ++errors;
+                  },
+                  [this](float p, float, float, float ff) {
+                      kp = p;
+                      kff = ff;
+                      ++results;
+                  },
+                  [this] { ++failures; }};
+    Fixture() { heater.setup(); }
+    void runTaskOnce() {
+        try {
+            heaterTask(&heater);
+        } catch (const EndOfIteration &) {
+        }
+    }
+};
+
+void setUp() {
+    nowMs = nextWake = 0;
+    relay = everOn = false;
+}
+void tearDown() {}
+
+static void checkAbort(uint32_t at, float value, bool fault, bool expectedHeating) {
+    Fixture f;
+    f.sensor.changeAt = at;
+    f.sensor.changedValue = value;
+    f.sensor.fault = fault;
+    f.heater.autotune(30, 4, 1000);
+    f.heater.loop();
+    TEST_ASSERT_EQUAL_UINT32(at, nowMs);
+    TEST_ASSERT_EQUAL(expectedHeating, everOn);
+    TEST_ASSERT_FALSE(relay);
+    TEST_ASSERT_FALSE(f.relayAtError);
+    TEST_ASSERT_FALSE(f.heater.isAutotuning());
+    TEST_ASSERT_EQUAL_FLOAT(0, f.heater.getDutyCycle());
+    TEST_ASSERT_EQUAL(1, f.errors);
+    TEST_ASSERT_EQUAL(0, f.results + f.failures);
+}
+
+static void test_hot_at_first_power_window() { checkAbort(4 * 999, 126, false, false); }
+static void test_hot_during_power_window() { checkAbort(4200, 126, false, true); }
+static void test_fault_during_power_window() { checkAbort(4200, 30, true, true); }
+static void test_fault_at_entry() { checkAbort(0, 30, true, false); }
+static void test_nan_during_power_window() { checkAbort(4200, NAN, false, true); }
+
+static void test_flat_response_preserves_local_pid() {
+    Fixture f;
+    f.sensor.ramp = true;
+    f.sensor.changedValue = 12;
+    f.heater.setTunings(10, 0, 0);
+    f.heater.autotune(30, 4, 1000);
+    f.heater.loop();
+    TEST_ASSERT_LESS_THAN_UINT32(30000, nowMs); // Invalid model, not a timeout.
+    TEST_ASSERT_EQUAL(1, f.failures);
+    TEST_ASSERT_EQUAL(0, f.results + f.errors);
+    TEST_ASSERT_FALSE(relay);
+    f.heater.setSetpoint(52);
+    f.heater.loop();
+    delay(1000);
+    f.heater.loop();
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, 10.0f, f.heater.getDutyCycle());
+}
+
+static void test_valid_ramp_without_wattage() {
+    Fixture f;
+    f.sensor.ramp = true;
+    f.sensor.changedValue = 60;
+    f.heater.autotune(30, 4, 0);
+    f.heater.loop();
+    TEST_ASSERT_EQUAL(1, f.results);
+    TEST_ASSERT_EQUAL(0, f.failures + f.errors);
+    TEST_ASSERT_GREATER_THAN_FLOAT(0, f.kp);
+    TEST_ASSERT_EQUAL_FLOAT(0, f.kff);
+    TEST_ASSERT_FALSE(relay);
+}
+
+static void test_task_skips_missed_periods_after_timeout() {
+    Fixture f;
+    f.heater.autotune(120, 4, 0);
+    f.runTaskOnce();
+    TEST_ASSERT_EQUAL(1, f.failures);
+    TEST_ASSERT_GREATER_THAN_UINT32(120000, nowMs);
+    TEST_ASSERT_EQUAL_UINT32(nowMs + 10, nextWake);
+}
+
+static void test_normal_task_keeps_cadence_across_wrap() {
+    Fixture f;
+    nowMs = UINT32_MAX - 1;
+    f.sensor.readCost = 3;
+    f.runTaskOnce();
+    TEST_ASSERT_EQUAL_UINT32(8, nextWake);
+}
+
+int main() {
+    UNITY_BEGIN();
+    RUN_TEST(test_hot_at_first_power_window);
+    RUN_TEST(test_hot_during_power_window);
+    RUN_TEST(test_fault_during_power_window);
+    RUN_TEST(test_fault_at_entry);
+    RUN_TEST(test_nan_during_power_window);
+    RUN_TEST(test_flat_response_preserves_local_pid);
+    RUN_TEST(test_valid_ramp_without_wattage);
+    RUN_TEST(test_task_skips_missed_periods_after_timeout);
+    RUN_TEST(test_normal_task_keeps_cadence_across_wrap);
+    return UNITY_END();
+}

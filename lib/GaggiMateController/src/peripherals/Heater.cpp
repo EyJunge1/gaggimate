@@ -39,7 +39,7 @@ void Heater::setupAutotune(int testTimeSec, int windowSize, int heaterWattage) {
 }
 
 void Heater::loop() {
-    if (!sensor->isErrorState() && autotuning) {
+    if (autotuning) {
         loopAutotune();
         return;
     }
@@ -133,6 +133,21 @@ void Heater::loopPid() {
     }
 }
 
+bool Heater::checkAutotuneSafety() {
+    // Both sensors cache their latest reading; polling here does not trigger a bus transaction.
+    temperature = sensor->read();
+    if (!sensor->isErrorState() && std::isfinite(temperature) && temperature > 0.0f && temperature <= MAX_AUTOTUNE_TEMP)
+        return true;
+
+    output = 0.0f;
+    autotuning = false;
+    requestOutput(false);
+    ESP_LOGE(LOG_TAG, "Autotune aborted: sensor fault or unsafe temperature (%.1f°C)", temperature);
+    if (error_callback)
+        error_callback();
+    return false;
+}
+
 void Heater::loopAutotune() {
     simplePid->setMode(SimplePID::Control::manual);
     autotuner->reset();
@@ -140,42 +155,16 @@ void Heater::loopAutotune() {
     long loopInterval = (static_cast<long>(TUNER_OUTPUT_SPAN) - 1L) * 1000L;
     while (autotuning && !autotuner->isFinished()) {
         microseconds = micros();
-        // Re-check sensor every iteration. Heater::loop entry gate sampled
-        // once — mid-test fault would leave relay stuck at full power for
-        // rest of window. Max31855Thermocouple::read() returns 0 on fault;
-        // neither overtemp guard nor autotuner state machine detects it.
-        if (sensor->isErrorState()) {
-            output = 0.0f;
-            autotuning = false;
-            softPwm(TUNER_OUTPUT_SPAN);
-            ESP_LOGE(LOG_TAG, "Autotune aborted: sensor fault mid-test");
-            if (error_callback) {
-                error_callback();
-            }
+        if (!checkAutotuneSafety())
             return;
-        }
-        temperature = sensor->read();
-        output = 0.0f;
-        if (autotuner->maxPowerOn) {
-            output = TUNER_OUTPUT_SPAN;
-        }
+        output = autotuner->maxPowerOn ? TUNER_OUTPUT_SPAN : 0.0f;
         ESP_LOGI(LOG_TAG, "Autotuner Cycle: Temperature=%.2f", temperature);
         autotuner->update(temperature, millis() / 1000.0f);
         while (autotuning && micros() - microseconds < loopInterval) {
+            if (!checkAutotuneSafety())
+                return;
             softPwm(TUNER_OUTPUT_SPAN);
-            vTaskDelay(1 / portTICK_PERIOD_MS);
-        }
-        if (temperature > MAX_AUTOTUNE_TEMP) {
-            output = 0.0f;
-            autotuning = false;
-            softPwm(TUNER_OUTPUT_SPAN);
-            // Overtemp abort. Preserve NVS gains — skip pid_callback. Surface
-            // as runaway so display drops machine into standby.
-            ESP_LOGE(LOG_TAG, "Autotune aborted: temperature %.1f°C exceeds %.1f°C", temperature, MAX_AUTOTUNE_TEMP);
-            if (error_callback) {
-                error_callback();
-            }
-            return;
+            vTaskDelay(1);
         }
     }
     output = 0.0f;
@@ -207,13 +196,22 @@ void Heater::loopAutotune() {
     // cpp:S1117).
     const float kffFromWattage = autotuneHeaterWattage > 0 ? TUNER_OUTPUT_SPAN / static_cast<float>(autotuneHeaterWattage) : 0.0f;
 
-    pid_callback(autotuner->getKp() * 1000.0f, autotuner->getKi() * 1000.0f, autotuner->getKd() * 1000.0f, kffFromWattage);
+    const float kp = autotuner->getKp() * TUNER_OUTPUT_SPAN;
+    const float ki = autotuner->getKi() * TUNER_OUTPUT_SPAN;
+    const float kd = autotuner->getKd() * TUNER_OUTPUT_SPAN;
+    if (!std::isfinite(kp) || kp <= 0.0f || !std::isfinite(ki) || ki < 0.0f || !std::isfinite(kd) || kd < 0.0f ||
+        !std::isfinite(kffFromWattage) || kffFromWattage < 0.0f) {
+        ESP_LOGW(LOG_TAG, "Autotune produced invalid gains — previous gains preserved");
+        if (autotune_fail_callback)
+            autotune_fail_callback();
+        return;
+    }
 
-    setTunings(autotuner->getKp() * 1000.0f, autotuner->getKi() * 1000.0f, autotuner->getKd() * 1000.0f);
+    pid_callback(kp, ki, kd, kffFromWattage);
+    setTunings(kp, ki, kd);
     setFeedforwardScale(kffFromWattage);
 
-    ESP_LOGI(LOG_TAG, "Autotuning finished: Kp=%.4f, Ki=%.4f, Kd=%.4f, Kff=%.4f", autotuner->getKp() * 1000.0f,
-             autotuner->getKi() * 1000.0f, autotuner->getKd() * 1000.0f, kffFromWattage);
+    ESP_LOGI(LOG_TAG, "Autotuning finished: Kp=%.4f, Ki=%.4f, Kd=%.4f, Kff=%.4f", kp, ki, kd, kffFromWattage);
     // Setpoint-FF (SIMC's 1/k') logged for diagnostics — currently unrouted
     // (SimplePID gainFF stays 0); useful for sanity-checking the identifier
     // without affecting the runtime FF path that uses kffFromWattage above.
@@ -290,10 +288,15 @@ float Heater::calculateSafetyScaling(float tempError) {
 }
 
 void Heater::loopTask(void *arg) {
+    constexpr TickType_t interval = pdMS_TO_TICKS(10);
     TickType_t lastWake = xTaskGetTickCount();
     auto *heater = static_cast<Heater *>(arg);
     while (true) {
         heater->loop();
-        xTaskDelayUntil(&lastWake, pdMS_TO_TICKS(10));
+        // Skip missed periods after a blocking autotune, but preserve normal task cadence.
+        const TickType_t now = xTaskGetTickCount();
+        if (now - lastWake >= interval)
+            lastWake = now;
+        xTaskDelayUntil(&lastWake, interval);
     }
 }
