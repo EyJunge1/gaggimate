@@ -25,8 +25,8 @@ If you want the **WebUI**, build its embedded bundle once (needs Node 22 — `nv
 scripts/build_webui.sh     # generates src/display/webassets/web_ui.bin (git-ignored)
 ```
 
-The sim `.incbin`s that `web_ui.bin`, so it must exist before building with WebUI.
-(`build_webui.sh` is also what the device build uses.)
+Without a bundle, the simulator uses the same empty WebUI stub as device builds.
+After running `scripts/build_webui.sh`, rebuild the simulator to embed the real UI.
 
 ## 2. Build & run
 
@@ -87,3 +87,7 @@ The PlatformIO env is `[env:display-sim]` (`platform = native`) in `platformio.i
   pressures are illustrative, not calibrated.
 - macOS only needs the main thread for SDL, which is why the whole sim is a single
   cooperative loop.
+
+### Web server regression test
+
+After `pio run -e display-sim`, run `python3 scripts/test_sim_web.py` from the repository root to check concurrent requests during a paused download.

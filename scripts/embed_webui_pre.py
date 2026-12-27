@@ -25,7 +25,7 @@ manifest = os.path.join(out_dir, "web_ui_manifest.h")
 packer = os.path.join(project_dir, "scripts", "embed_webui.py")
 blob_bin = os.path.join(out_dir, "web_ui.bin")
 
-if not os.path.isfile(manifest):
+if not os.path.isfile(manifest) or not os.path.isfile(blob_bin):
     print("embed_webui_pre: no web bundle found, writing stub (run build_webui.sh for the real UI)")
     subprocess.check_call([sys.executable, packer, "--out", out_dir, "--stub"])
 
