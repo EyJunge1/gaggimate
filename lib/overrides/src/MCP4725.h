@@ -64,6 +64,7 @@ class MCP4725 {
     //  ready checks if the last write to EEPROM has been written.
     //  until ready all writes to the MCP4725 are ignored!
     bool ready();
+    // Failed reads return UINT16_MAX (DAC/EEPROM) or UINT8_MAX (power modes).
     uint16_t readDAC();
     uint16_t readEEPROM();
     uint32_t getLastWriteEEPROM(); //  returns timestamp
@@ -83,7 +84,8 @@ class MCP4725 {
     uint32_t _lastWriteEEPROM;
 
     int _writeRegisterMode(const uint16_t value, uint8_t reg);
-    uint8_t _readRegister(uint8_t *buffer, const uint8_t length);
+    bool _waitReady();
+    bool _readRegister(uint8_t *buffer, const uint8_t length);
 
     int _generalCall(const uint8_t gc);
 

@@ -96,10 +96,10 @@ uint8_t PCA9634::setLedDriverMode(uint8_t channel, uint8_t mode) {
     uint8_t shift = (channel & 0x03) * 2; // 0,2,4,6 places
     uint8_t setmask = mode << shift;
     uint8_t clrmask = ~(0x03 << shift);
-    uint8_t value = (readRegister(reg) & clrmask) | setmask;
-    writeRegister(reg, value);
-    _error = PCA963X_OK;
-    return _error;
+    uint8_t value;
+    if (!readRegister(reg, value))
+        return _error;
+    return writeRegister(reg, (value & clrmask) | setmask);
 }
 
 //  returns 0..3 if OK, other values indicate an error
@@ -111,9 +111,10 @@ uint8_t PCA9634::getLedDriverMode(uint8_t channel) {
 
     uint8_t reg = PCA963X_LEDOUT_BASE + (channel >> 2);
     uint8_t shift = (channel & 0x03) * 2; //  0, 2, 4, 6 places
-    uint8_t value = (readRegister(reg) >> shift) & 0x03;
-    _error = PCA963X_OK;
-    return value;
+    uint8_t value;
+    if (!readRegister(reg, value))
+        return _error;
+    return (value >> shift) & 0x03;
 }
 
 /////////////////////////////////////////////////////
@@ -250,7 +251,9 @@ int PCA9634::lastError() {
 bool PCA9634::enableSubCall(uint8_t nr) {
     if ((nr == 0) || (nr > 3))
         return false;
-    uint8_t prev = getMode1();
+    uint8_t prev;
+    if (!readRegister(PCA963X_MODE1, prev))
+        return false;
     uint8_t mask = prev;
     if (nr == 1)
         mask |= PCA963X_MODE1_SUB1;
@@ -269,7 +272,9 @@ bool PCA9634::enableSubCall(uint8_t nr) {
 bool PCA9634::disableSubCall(uint8_t nr) {
     if ((nr == 0) || (nr > 3))
         return false;
-    uint8_t prev = getMode1();
+    uint8_t prev;
+    if (!readRegister(PCA963X_MODE1, prev))
+        return false;
     uint8_t mask = prev;
     if (nr == 1)
         mask &= ~PCA963X_MODE1_SUB1;
@@ -319,7 +324,9 @@ uint8_t PCA9634::getSubCallAddress(uint8_t nr) {
 //  ALL CALL
 //
 bool PCA9634::enableAllCall() {
-    uint8_t prev = getMode1();
+    uint8_t prev;
+    if (!readRegister(PCA963X_MODE1, prev))
+        return false;
     uint8_t mask = prev | PCA963X_MODE1_ALLCALL;
     //  only update if changed.
     if (mask != prev) {
@@ -330,7 +337,9 @@ bool PCA9634::enableAllCall() {
 }
 
 bool PCA9634::disableAllCall() {
-    uint8_t prev = getMode1();
+    uint8_t prev;
+    if (!readRegister(PCA963X_MODE1, prev))
+        return false;
     uint8_t mask = prev & ~PCA963X_MODE1_ALLCALL;
     //  only update if changed.
     if (mask != prev) {
@@ -450,17 +459,24 @@ uint8_t PCA9634::writeRegister(uint8_t reg, uint8_t value) {
     return _error;
 }
 
-uint8_t PCA9634::readRegister(uint8_t reg) {
+bool PCA9634::readRegister(uint8_t reg, uint8_t &value) {
     _wire->beginTransmission(_address);
-    _wire->write(reg);
-    _error = _wire->endTransmission();
-
-    if (_wire->requestFrom(_address, (uint8_t)1) != 1) {
-        _error = PCA963X_ERROR;
-        return 0;
-    }
+    const size_t queued = _wire->write(reg);
+    _error = PCA963X_ERR_I2C;
+    if (_wire->endTransmission() != 0 || queued != 1 || _wire->requestFrom(_address, (uint8_t)1) != 1)
+        return false;
+    const int byteRead = _wire->read();
+    if (byteRead < 0)
+        return false;
+    value = static_cast<uint8_t>(byteRead);
     _error = PCA963X_OK;
-    return _wire->read();
+    return true;
+}
+
+uint8_t PCA9634::readRegister(uint8_t reg) {
+    uint8_t value = 0;
+    readRegister(reg, value);
+    return value;
 }
 
 //  -- END OF FILE --
