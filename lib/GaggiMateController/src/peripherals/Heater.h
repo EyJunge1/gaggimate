@@ -1,13 +1,14 @@
 #ifndef HEATER_H
 #define HEATER_H
 #include "Autotune/Autotune.h"
-#include "Max31855Thermocouple.h"
 #include "TemperatureSensor.h"
 #include <SimplePID/SimplePID.h>
 #include <atomic>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <memory>
+#include <mutex>
+#include <optional>
 
 constexpr float MAX_AUTOTUNE_TEMP = 125.0f;
 constexpr float TUNER_OUTPUT_SPAN = 1000.0f;
@@ -29,33 +30,47 @@ class Heater {
     void loop();
 
     void setSetpoint(float setpoint);
-    float getSetpoint() { return setpoint; };
-    float getDutyCycle() const { return output / TUNER_OUTPUT_SPAN * 100.0f; }
+    float getSetpoint() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return setpoint;
+    };
+    float getDutyCycle() const {
+        std::lock_guard<std::mutex> lock(mutex);
+        return output / TUNER_OUTPUT_SPAN * 100.0f;
+    }
     void setTunings(float Kp, float Ki, float Kd);
-    void autotune(int testTimeSec, int windowSize, int heaterWattage);
-    bool isAutotuning() const { return autotuning; }
+    bool autotune(int testTimeSec, int windowSize, int heaterWattage);
+    bool isAutotuning() const { return tuneState != TuneState::Idle; }
     // Safety off: clears the setpoint and aborts a running autotune.
     void stop();
     // Must be attached before setup() starts the heater task.
     void setCoordinator(HeaterCoordinator *coordinator) { this->coordinator = coordinator; }
 
     // Thermal feedforward control
-    void setThermalFeedforward(float *pumpFlowPtr = nullptr, float incomingWaterTemp = 23.0f, int *valveStatusPtr = nullptr);
+    void setThermalFeedforward(std::function<float()> brewFlow, float incomingWaterTemp);
     void setFeedforwardScale(float combinedKff); // Set combined Kff value (output units per watt)
 
   private:
+    struct Gains {
+        float kp, ki, kd;
+    };
+    std::optional<Gains> pendingGains;
+    void applyPendingGains();
     void setupPid();
     void setupAutotune(int testTimeSec, int windowSize, int heaterWattage);
     void loopPid();
-    void loopAutotune();
+    void loopAutotune(std::unique_lock<std::mutex> &lock, uint32_t cycle);
+    void disableOutput();
+    bool checkAutotuneSafety(std::unique_lock<std::mutex> &lock);
     float softPwm(uint32_t windowSize);
     void requestOutput(bool on);
     void writeOutput(bool on);
     void plot(float optimumOutput, float outputScale, uint8_t everyNth);
-    float calculateDisturbanceFeedforwardGain();
+    float calculateDisturbanceFeedforwardGain(float currentFlowRate);
     float calculateSafetyScaling(float tempError);
     TemperatureSensor *sensor;
     uint8_t heaterPin;
+    std::atomic<bool> relayOn{false};
     xTaskHandle taskHandle;
     std::unique_ptr<SimplePID> simplePid;
     std::unique_ptr<Autotune> autotuner;
@@ -65,6 +80,8 @@ class Heater {
     heater_autotune_fail_callback_t autotune_fail_callback;
     HeaterCoordinator *coordinator = nullptr;
 
+    mutable std::mutex mutex;
+    uint32_t generation = 0;
     float temperature = 0.0f;
     float output = 0.0f;
     float setpoint = 0.0f;
@@ -73,15 +90,18 @@ class Heater {
     unsigned long windowStartTime = 0;
 
     // Autotune variables
-    std::atomic<bool> autotuning{false};
+    enum class TuneState { Idle, Pending, Running };
+    std::atomic<TuneState> tuneState{TuneState::Idle};
+    struct TuneRequest {
+        int seconds, window, watts;
+    } pendingTune{};
     // Stashed at autotune-start (BLE field 3) so loopAutotune can derive
     // combinedKff = 1000 / wattage on completion. 0 ⇒ caller didn't supply
     // wattage (older display firmware) ⇒ skip combinedKff derivation.
     int autotuneHeaterWattage = 0;
 
     // Thermal feedforward variables
-    float *pumpFlowRate = nullptr;
-    int *valveStatus = nullptr;
+    std::function<float()> brewFlow;
     float lastSafetyFactor = 1.0f; // For smooth safety scaling transitions
     float incomingWaterTemp = 23.0f;
     float heaterEfficiency = 0.95f; // 95% efficiency (immersion heater)

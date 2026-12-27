@@ -2,6 +2,7 @@
 #define GEARPUMPADDON_H
 
 #include "MCP4725.h"
+#include "../Pump.h"
 #include <Arduino.h>
 #include <SoftWire.h>
 #include <Wire.h>
@@ -12,7 +13,7 @@
 class GearpumpAddon {
   public:
     GearpumpAddon(uint8_t addr, uint8_t sda, uint8_t scl, uint8_t interrupt, TwoWire &bus, bool sharedWithAdc);
-    void setup(float *power);
+    void setup(const Pump *pump);
     SemaphoreHandle_t sharedBusMutex() const { return _busMutex; }
     void loop();
     void setMaxPower(float maxPower);
@@ -36,8 +37,8 @@ class GearpumpAddon {
     uint8_t _scl;
     uint8_t _interrupt;
 
-    float *_power = nullptr;
-    float _maxPower = 1.0f;
+    const Pump *_pump = nullptr;
+    std::atomic<float> _maxPower{1.0f};
     std::array<char, 128> swTxBuffer{};
     std::array<char, 128> swRxBuffer{};
     SoftWire *i2c = nullptr;

@@ -168,7 +168,7 @@ void Autotune::computeControllerGains(float L, float k_prime, float tau2) {
     // τc = 1.5·L ("smooth robust" per Skogestad). Heater callsite ×1000 scales
     // raw gains into SimplePID ms-of-window units; clamps below are pre-scale.
     //
-    // Degenerate inputs zero out; Heater timeout guard skips pid_callback.
+    // Degenerate inputs zero out; Heater rejects these gains even without a timeout.
     if (!std::isfinite(L) || L <= 0.0f || !std::isfinite(k_prime) || k_prime <= 1e-4f) {
         Kp = Ki = Kd = Kff = 0.0f;
         cross_freq = 0.0f;

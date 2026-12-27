@@ -204,11 +204,18 @@ bool HardwareScale::convertRawToWeight(const RawReading &raw, float &weight, flo
     return true;
 }
 
-bool HardwareScale::isResponsive() const { return static_cast<int32_t>(_responsive_until.load() - millis()) > 0; }
+bool HardwareScale::isResponsive() const {
+    portENTER_CRITICAL(&_activityMux);
+    const bool active = esp_timer_get_time() < _responsiveUntilUs;
+    portEXIT_CRITICAL(&_activityMux);
+    return active;
+}
 
 void HardwareScale::setBrewingActive(bool active) {
     if (active) {
-        _responsive_until.store(millis() + ACTIVE_FILTER_LINGER_MS);
+        portENTER_CRITICAL(&_activityMux);
+        _responsiveUntilUs = esp_timer_get_time() + ACTIVE_FILTER_LINGER_MS * 1000;
+        portEXIT_CRITICAL(&_activityMux);
     }
 }
 
@@ -545,10 +552,15 @@ bool HardwareScale::tareInternal(bool allowUnstableFallback) {
                 complete = false;
                 break;
             }
-            attemptSamples[i] = readRaw();
+            const auto raw = readRaw();
+            if (saturatedReading(raw.value1) || saturatedReading(raw.value2)) {
+                complete = false;
+                break;
+            }
+            attemptSamples[i] = raw;
         }
         if (!complete) {
-            ESP_LOGW(LOG_TAG, "Tare attempt %u timed out waiting for HX711 data", attempt + 1);
+            ESP_LOGW(LOG_TAG, "Tare attempt %u incomplete (timeout or saturated HX711)", attempt + 1);
             continue;
         }
         haveCompleteSamples = true;
@@ -568,7 +580,7 @@ bool HardwareScale::tareInternal(bool allowUnstableFallback) {
 
     if (!stable && (!allowUnstableFallback || !haveCompleteSamples)) {
         xSemaphoreGive(_operation_mutex);
-        ESP_LOGE(LOG_TAG, "Tare rejected after %u unstable/timeout attempts; preserving previous offsets", TARE_MAX_ATTEMPTS);
+        ESP_LOGE(LOG_TAG, "Tare rejected after %u failed attempts; preserving previous offsets", TARE_MAX_ATTEMPTS);
         return false;
     }
 
@@ -618,7 +630,7 @@ void HardwareScale::calibrateScale(uint8_t scale, float calibrationWeight) {
         if (!waitUntilReady(readyTimeoutMs())) {
             _last_conversion_us = 0;
             xSemaphoreGive(_operation_mutex);
-            ESP_LOGE(LOG_TAG, "Calibration timed out waiting for HX711 data");
+            ESP_LOGE(LOG_TAG, "Calibration incomplete (timeout or saturated HX711)");
             return;
         }
         value += (scale == 0) ? readRaw().value1 : readRaw().value2; // Read from the first scale

@@ -1,5 +1,6 @@
 #include "PressureSensor.h"
-#include "Wire.h"
+#include <algorithm>
+#include <cmath>
 
 PressureSensor::PressureSensor(ADSAdc *adc, PressureControlRate controlRate, float pressure_scale, float voltage_floor,
                                float voltage_ceil, uint8_t channel)
@@ -19,23 +20,27 @@ void PressureSensor::setup() {
 }
 
 void PressureSensor::onReading(int reading) {
-    reading = reading - _adc_floor;
-    const float pressure = static_cast<float>(reading) * _pressure_step;
     portENTER_CRITICAL(&_mux);
-    _raw_pressure = std::clamp(pressure, 0.0f, _pressure_scale);
-    _sum += _raw_pressure;
+    reading -= _adc_floor;
+    const float pressure = static_cast<float>(reading) * _pressure_step;
+    const float raw = std::clamp(pressure, 0.0f, _pressure_scale);
+    _raw_pressure = raw;
+    _lastReadingUs = esp_timer_get_time();
+    _sum += raw;
     ++_count;
     portEXIT_CRITICAL(&_mux);
 }
 
 bool PressureSensor::consumeAverage() {
     portENTER_CRITICAL(&_mux);
+    const float scale = _pressure_scale;
+    _consumedUs = _lastReadingUs;
     const float sum = _sum;
     const uint32_t count = _count;
     _sum = 0;
     _count = 0;
     portEXIT_CRITICAL(&_mux);
-    if (!count)
+    if (!count || !hasRecentSample())
         return false;
     const int64_t now = esp_timer_get_time();
     if (_lastWindowUs)
@@ -46,11 +51,18 @@ bool PressureSensor::consumeAverage() {
     _filter.setSampleTime(dt);
     // Preserve the supplied patch's time-scaled rate leakage.
     _filter.setRateLeak(powf(PRESSURE_KF_RATE_LEAK, dt / 0.030f));
-    _pressure = std::clamp(_filter.updateEstimate(_averagedPressure), 0.0f, _pressure_scale);
+    _pressure = std::clamp(_filter.updateEstimate(_averagedPressure), 0.0f, scale);
     return true;
 }
 
 void PressureSensor::setScale(float pressure_scale) {
+    portENTER_CRITICAL(&_mux);
+    if (_pressure_scale != pressure_scale) {
+        _sum = 0;
+        _count = 0;
+        _lastReadingUs = -1;
+    }
     _pressure_scale = pressure_scale;
     _pressure_step = pressure_scale / _pressure_adc_range;
+    portEXIT_CRITICAL(&_mux);
 }

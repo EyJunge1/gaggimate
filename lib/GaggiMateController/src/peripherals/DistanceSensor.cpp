@@ -1,4 +1,5 @@
 #include "DistanceSensor.h"
+#include <cmath>
 
 static constexpr uint8_t TOF_ADDRESS = 0x7E;
 static constexpr uint8_t TOF_MODEL_ID = 0xEE;
@@ -102,7 +103,7 @@ void DistanceSensor::recover() {
         staleReads = 0;
         pollsSinceIdentityCheck = 0;
         measurements = 0;
-        currentMillis = 0;
+        filteredMm = 0.0f;
     } else {
         recoveryBackoff = recoveryBackoff == 0 ? RECOVERY_BACKOFF_MIN_MS : min(recoveryBackoff * 2, RECOVERY_BACKOFF_MAX_MS);
         ESP_LOGE("DistanceSensor", "ToF recovery failed, retrying in %lu ms", recoveryBackoff);
@@ -126,13 +127,13 @@ void DistanceSensor::loop() {
         }
         return;
     }
-    int distance = range;
-    currentMillis = currentMillis == 0 ? distance : static_cast<int>(currentMillis * 0.9 + static_cast<double>(distance) * 0.1);
+    filteredMm = filteredMm == 0.0f ? range : filteredMm + 0.1f * (range - filteredMm);
+    const int distance = static_cast<int>(std::lround(filteredMm));
     measurements = (measurements + 1) % 10;
     if (measurements == 0) {
-        _callback(currentMillis);
+        _callback(distance);
     }
-    ESP_LOGV("DistanceSensor", "Received measurement: %d", currentMillis);
+    ESP_LOGV("DistanceSensor", "Received measurement: %d", distance);
 }
 
 void DistanceSensor::loopTask(void *arg) {

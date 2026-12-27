@@ -14,9 +14,10 @@ void LedController::setChannel(uint8_t channel, uint8_t brightness) {
     if (channel >= CHANNEL_COUNT) {
         return;
     }
+    std::lock_guard<std::mutex> lock(stateMutex);
     channels[channel] = brightness;
     if (allChannelsOff()) {
-        this->disable();
+        disableLocked();
         return;
     }
     SoftWireBus::Guard guard(bus);
@@ -25,7 +26,7 @@ void LedController::setChannel(uint8_t channel, uint8_t brightness) {
         healthy = false;
         return;
     }
-    bool ok = outputsEnabled ? this->writeChannel(channel) : this->applyEnabledState();
+    bool ok = healthy && outputsEnabled ? this->writeChannel(channel) : this->applyEnabledState();
     if (!ok) {
         ESP_LOGE("LedController", "Error setting channel %u to %u: %d", channel, brightness, this->pca9634->lastError());
         this->recover();
@@ -33,10 +34,14 @@ void LedController::setChannel(uint8_t channel, uint8_t brightness) {
 }
 
 void LedController::disable() {
+    std::lock_guard<std::mutex> lock(stateMutex);
+    disableLocked();
+}
+
+void LedController::disableLocked() {
     SoftWireBus::Guard guard(bus);
     const uint8_t off[CHANNEL_COUNT] = {0, 0, 0, 0, 0xFF, 0xFF, 0, 0};
     memcpy(channels, off, sizeof(channels));
-    outputsEnabled = false;
     if (!guard || !this->applyDisabledState()) {
         healthy = false;
     }
@@ -65,7 +70,6 @@ bool LedController::writeChannel(uint8_t channel) {
 }
 
 bool LedController::applyEnabledState() {
-    outputsEnabled = true;
     bool ok = this->pca9634->setMode2(PCA963X_MODE2_TOTEMPOLE) == PCA963X_OK;
     ok = this->pca9634->writeAll(channels) == PCA963X_OK && ok;
     ok = this->pca9634->setLedDriverModeAll(PCA963X_LEDPWM) == PCA963X_OK && ok;
@@ -74,6 +78,7 @@ bool LedController::applyEnabledState() {
             ok = this->pca9634->setLedDriverMode(ch, PCA963X_LEDON) == PCA963X_OK && ok;
         }
     }
+    outputsEnabled = ok;
     return ok;
 }
 
@@ -85,10 +90,13 @@ bool LedController::applyDisabledState() {
     for (uint8_t ch = 0; ch < 4; ch++) {
         ok = this->pca9634->setLedDriverMode(ch, PCA963X_LEDOFF) == PCA963X_OK && ok;
     }
+    if (ok)
+        outputsEnabled = false;
     return ok;
 }
 
 void LedController::healthCheck() {
+    std::lock_guard<std::mutex> lock(stateMutex);
     SoftWireBus::Guard guard(bus);
     if (!guard) {
         return;
@@ -132,7 +140,7 @@ bool LedController::initialize() {
     ESP_LOGI("LedController", "Initialized PCA9634");
     this->pca9634->setMode1(PCA963X_MODE1_NONE);
     // Restores the last commanded state; on first boot this is the disabled "off" pattern.
-    retval = outputsEnabled ? this->applyEnabledState() : this->applyDisabledState();
+    retval = !allChannelsOff() ? this->applyEnabledState() : this->applyDisabledState();
     this->initialized = retval;
     ESP_LOGI("LedController", "Mode1: %d", this->pca9634->getMode1());
     ESP_LOGI("LedController", "Mode2: %d", this->pca9634->getMode2());

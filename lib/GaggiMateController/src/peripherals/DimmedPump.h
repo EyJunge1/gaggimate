@@ -5,6 +5,9 @@
 #include "PressureSensor.h"
 #include "Pump.h"
 #include <Arduino.h>
+#include <mutex>
+
+constexpr bool supportsGearpumpAddon(bool dimming, uint8_t address) { return dimming && address == 0x26; }
 
 class DimmedPump : public Pump {
   public:
@@ -17,16 +20,30 @@ class DimmedPump : public Pump {
     void loop() override;
     void setPower(float setpoint) override;
 
+    float getPowerTarget() const override {
+        std::lock_guard<std::mutex> lock(mutex);
+        return _power;
+    }
     float getCoffeeVolume();
     float getPumpFlow();
     float getPuckFlow();
     float getPuckResistance();
-    float getPressureTarget() { return _ctrlPressure; }
-    float getFlowTarget() { return _ctrlFlow; }
-    float *getPumpPowerPtr() override { return &_power; } // For external pump control
-    float *getPumpFlowPtr() { return &_currentFlow; }     // For thermal feedforward
-    float getPumpedWater() { return _pumpedWater; }
-    int *getValveStatusPtr() { return &_valveStatus; } // For thermal feedforward valve state
+    float getPressureTarget() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return _ctrlPressure;
+    }
+    float getFlowTarget() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return _ctrlFlow;
+    }
+    float getPumpedWater() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return _pumpedWater;
+    }
+    float getBrewFlow() const {
+        std::lock_guard<std::mutex> lock(mutex);
+        return _valveStatus ? _currentFlow : 0.0f;
+    }
     void tare();
 
     void setFlowTarget(float targetFlow, float pressureLimit);
@@ -48,7 +65,6 @@ class DimmedPump : public Pump {
     PSM _psm;
     PressureSensor *_pressureSensor;
     const PressureControlRate _controlRate;
-    PressureController _pressureController;
 
     xTaskHandle taskHandle;
 
@@ -62,7 +78,10 @@ class DimmedPump : public Pump {
     float _lastPressure = 0.0f;
     float _pumpedWater = 0.0f;
     int _valveStatus = 0;
+    // The controller reads the sensor input during construction.
+    PressureController _pressureController;
     int _cps = MAX_FREQ;
+    bool _pressureBlocked = false;
     bool _binaryMode = false;
     float _minPower = 0.0f;
 
@@ -72,6 +91,7 @@ class DimmedPump : public Pump {
     static constexpr float MAX_PRESSURE = 15.0f;
     static constexpr float MAX_FREQ = 60.0f;
 
+    void applyPower();
     void updatePower(bool freshPressure, float sampleTime, float elapsed);
     int64_t _lastUpdateUs = 0;
     void onPressureUpdate(float pressure);
