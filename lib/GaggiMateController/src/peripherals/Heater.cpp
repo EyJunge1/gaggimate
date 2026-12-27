@@ -39,6 +39,7 @@ void Heater::setupAutotune(int testTimeSec, int windowSize, int heaterWattage) {
 }
 
 void Heater::loop() {
+    applyPendingGains();
     if (autotuning) {
         loopAutotune();
         return;
@@ -63,6 +64,20 @@ void Heater::setSetpoint(float setpoint) {
 }
 
 void Heater::setTunings(float Kp, float Ki, float Kd) {
+    std::lock_guard<std::mutex> lock(gainsMutex);
+    pendingGains = Gains{Kp, Ki, Kd};
+}
+
+void Heater::applyPendingGains() {
+    Gains gains;
+    {
+        std::lock_guard<std::mutex> lock(gainsMutex);
+        if (!pendingGains)
+            return;
+        gains = *pendingGains;
+        pendingGains.reset();
+    }
+    const auto [Kp, Ki, Kd] = gains;
     if (simplePid->getKp() != Kp || simplePid->getKi() != Ki || simplePid->getKd() != Kd) {
         simplePid->setControllerPIDGains(Kp, Ki, Kd, 0.0f);
         simplePid->reset();
