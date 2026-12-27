@@ -5,6 +5,7 @@
 #include "remote_scales_plugin_registry.h"
 #include <atomic>
 #include <memory>
+#include <mutex>
 
 void on_ble_measurement(float value);
 
@@ -25,47 +26,45 @@ class BLEScalePlugin : public Plugin {
     void connect(const std::string &uuid);
     void scan();
     void forget();
-    void disconnect();
     void onMeasurement(float value);
-    bool isConnected() { return scale != nullptr && scale->isConnected(); };
-    std::string getName() {
-        if (scale != nullptr && scale->isConnected()) {
-            return scale->getDeviceName();
-        }
-        return "";
+    struct Status {
+        bool connected = false;
+        std::string name, uuid, saved, savedName;
+        int rssi = 0;
+        bool hasBattery = false;
+        uint8_t battery = REMOTE_SCALES_BATTERY_UNKNOWN;
     };
-    std::string getUUID() {
-        if (scale != nullptr && scale->isConnected()) {
-            return scale->getDeviceAddress();
-        }
-        return "";
-    };
-    int getRSSI() {
-        if (scale != nullptr && scale->isConnected()) {
-            return scale->getRSSI();
-        }
-        return 0;
-    };
-
+    Status getStatus() const {
+        std::lock_guard<std::mutex> lock(mutex);
+        return status;
+    }
+    bool isConnected() const {
+        std::lock_guard<std::mutex> lock(mutex);
+        return status.connected;
+    }
+    bool hasBatteryLevel() const {
+        std::lock_guard<std::mutex> lock(mutex);
+        return status.hasBattery;
+    }
+    uint8_t getBatteryLevel() const {
+        std::lock_guard<std::mutex> lock(mutex);
+        return status.battery;
+    }
     std::vector<DiscoveredDevice> getDiscoveredScales() const;
     void tare() const;
 
-    // Accessors for the native scale fields that drivers optionally expose
-    // (see RemoteScales). Each returns a sentinel value if not supported.
-    float getFlowRate() const { return scale != nullptr && scale->hasFlowRate() ? scale->getFlowRate() : 0.0f; }
-    bool hasFlowRate() const { return scale != nullptr && scale->hasFlowRate(); }
-    uint8_t getBatteryLevel() const {
-        return scale != nullptr && scale->hasBatteryLevel() ? scale->getBatteryLevel() : REMOTE_SCALES_BATTERY_UNKNOWN;
-    }
-    bool hasBatteryLevel() const { return scale != nullptr && scale->hasBatteryLevel(); }
-    ScaleWeightUnit getWeightUnit() const {
-        return scale != nullptr && scale->hasWeightUnit() ? scale->getWeightUnit() : ScaleWeightUnit::UNKNOWN;
-    }
-    bool hasWeightUnit() const { return scale != nullptr && scale->hasWeightUnit(); }
-    uint32_t getScaleTimerMs() const { return scale != nullptr && scale->hasScaleTimer() ? scale->getScaleTimerMs() : 0; }
-    bool hasScaleTimer() const { return scale != nullptr && scale->hasScaleTimer(); }
-
   private:
+    mutable std::mutex mutex;
+    Status status;
+    // Borrowed only while holding mutex. Revoke before driver teardown.
+    RemoteScales *flowSource = nullptr;
+    std::string requestedAddress;
+    bool forgetRequested = false;
+    mutable std::atomic<bool> tareRequested{false};
+    std::atomic<bool> stopRequested{false};
+    void publishStatus();
+    void disconnect();
+    void selectScale(const std::string &uuid);
     void update();
     void onProcessStart() const;
     void pollScaleMetadata();
@@ -75,13 +74,12 @@ class BLEScalePlugin : public Plugin {
     void emitScanComplete();
     void emitConnectError(const std::string &address, const char *reason);
 
-    bool active = false;
-    bool shutdownPending = false; // set on entering standby, consumed by loop() before disconnecting
+    std::atomic<bool> active{false};
+    std::atomic<bool> shutdownPending{false}; // set on entering standby, consumed by loop() before disconnecting
     bool doConnect = false;
     std::string uuid;
 
-    std::atomic<bool> scanRequested{false};   // set by scan() from any task, consumed in loop()
-    std::atomic<bool> forgetRequested{false}; // set by forget() from any task, consumed in loop()
+    std::atomic<bool> scanRequested{false}; // set by scan() from any task, consumed in loop()
     bool scanWindowOpen = false;
     unsigned long scanDeadline = 0;
     unsigned long scanRunningSince = 0; // 0 = scanner not running
