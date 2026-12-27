@@ -586,7 +586,11 @@ export function analyzeExecutedPhase({
   const pStart = (samples[0].t - globalStartTime) / 1000;
   const isLastPhase = phaseNum === lastPhaseKey;
   const nextPhaseSamples = getNextPhaseSamples({ phaseNum, phases, sortedPhaseKeys });
-  const closingSample = isLastPhase ? null : nextPhaseSamples[0] || null;
+  const tailIndex = isLastPhase
+    ? samples.findIndex(sample => sample.systemInfo?.extendedRecording)
+    : -1;
+  const brewSamples = tailIndex > 0 ? samples.slice(0, tailIndex) : samples;
+  const closingSample = tailIndex > 0 ? samples[tailIndex] : nextPhaseSamples[0] || null;
   // The first sample of the next phase closes this phase, but remains sample 0
   // of the next phase. The exact transition time inside this interval is unknown.
   const phaseEndSample = closingSample || getPhaseEndSample(samples);
@@ -601,10 +605,10 @@ export function analyzeExecutedPhase({
     profilePhaseIndex,
     rawName || t`Phase ${phaseNum}`,
   );
-  const sysInfo = getPhaseEndSample(samples).systemInfo || {};
-  const sysAnomalies = getPhaseSysAnomalies(samples, sysInfo);
+  const sysInfo = getPhaseEndSample(brewSamples).systemInfo || {};
+  const sysAnomalies = getPhaseSysAnomalies(brewSamples, sysInfo);
   const bluetoothScaleConnection = getBluetoothScaleConnectionState(
-    samples,
+    brewSamples,
     bluetoothScaleWasConnected,
   );
   const scaleLostInThisPhase = isBrewByWeight && bluetoothScaleConnection.scaleLost;
@@ -620,7 +624,7 @@ export function analyzeExecutedPhase({
   const recordedStopValue = hasRecordedExitReason
     ? getRecordedStopValue(
         exitState.exitType,
-        samples,
+        brewSamples,
         samples[0].t,
         closingSample,
         pumpedWaterSource,
@@ -660,9 +664,14 @@ export function analyzeExecutedPhase({
       start: pStart,
       end: pEnd,
       duration,
-      water: calculatePumpedWater(samples, samples.length - 1, closingSample, pumpedWaterSource),
+      water: calculatePumpedWater(
+        brewSamples,
+        brewSamples.length - 1,
+        closingSample,
+        pumpedWaterSource,
+      ),
       weight: weightEndSample.v,
-      stats: getPhaseStats(samples, weightSamples, sysInfo, sysAnomalies, {
+      stats: getPhaseStats(brewSamples, weightSamples, sysInfo, sysAnomalies, {
         brewModeLabel: getBrewModeLabel(isBrewByWeight),
         configuredScaleDelayMs: Math.max(0, Number(shotData.brewDelay) || 0),
         recordedStopReason: getPhaseExitReasonLabel(normalizedRecordedExitReasonCode),

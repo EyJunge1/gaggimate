@@ -1,3 +1,4 @@
+import { getMetricStats } from '../../services/analyzer/metricStats';
 import { t } from '@lingui/core/macro';
 import { getPhaseStats } from '../../services/analyzer/phaseAnalysis';
 import {
@@ -40,20 +41,13 @@ export function getAnalysisTableResults(results) {
     configuredScaleDelayMs: results.configuredScaleDelayMs,
     recordedStopReason: lastPhase.stats.sys_recorded_stop_reason,
   };
-  const activeStats = getPhaseStats(
-    activeSamples,
-    activeSamples,
-    activeSamples.at(-1).systemInfo || {},
-    lastPhase.stats.sys_anomalies || {},
-    analyzerSystemInfo,
-  );
+  const activeStats = { ...lastPhase.stats, w: getMetricStats(activeSamples, 'v') };
   const tablePhases = phases.map(phase =>
     phase === lastPhase
       ? {
           ...phase,
           end: start,
           duration: Math.max(0, start - phase.start),
-          water: Math.max(0, phase.water - water),
           weight: activeSamples.at(-1).v,
           useRecordedWeight: true,
           stats: activeStats,
@@ -61,25 +55,27 @@ export function getAnalysisTableResults(results) {
       : phase,
   );
 
-  const brewStats = getPhaseStats(
-    brewSamples,
-    brewSamples,
-    brewSamples.at(-1).systemInfo || {},
-    {},
-    analyzerSystemInfo,
-  );
-
   return {
     ...results,
     total: {
       ...results.total,
-      ...brewStats,
+      w: getMetricStats(brewSamples, 'v'),
       duration: start,
-      water: Math.max(0, results.total.water - water),
       weight: brewSamples.at(-1).v,
     },
     // Keep the accepted final weight; removing the cup must not lower it.
-    extendedTotal: { ...results.total, duration: end },
+    extendedTotal: {
+      ...results.total,
+      ...getPhaseStats(
+        samples,
+        getFinalWeightSamples(samples),
+        samples.at(-1).systemInfo || {},
+        {},
+        analyzerSystemInfo,
+      ),
+      duration: end,
+      water: results.total.water + water,
+    },
     phases: [
       ...tablePhases,
       {
