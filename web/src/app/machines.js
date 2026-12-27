@@ -31,7 +31,16 @@ export async function loadMachines() {
   }
 }
 
-// Persists the new state, then reloads so the UI only ever reflects what's actually stored.
+// Queue the entire read-modify-write, not just Preferences.set: each edit must see the previous one.
+let pendingWrite = Promise.resolve();
+function serialized(edit) {
+  return (...args) => {
+    const result = pendingWrite.then(() => edit(...args));
+    pendingWrite = result.catch(() => {});
+    return result;
+  };
+}
+
 async function commit(nextMachines, nextActiveId) {
   const { Preferences } = await import('@capacitor/preferences');
   await Preferences.set({
@@ -128,7 +137,7 @@ function probeSocket(host) {
   });
 }
 
-export async function addMachine({ host, name, version = null }) {
+export const addMachine = serialized(async ({ host, name, version = null }) => {
   const existing = machines.value.find(m => m.host === host);
   const id = existing?.id ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
   const machine = { id, host, name: name || host, version: version ?? existing?.version ?? null };
@@ -137,9 +146,9 @@ export async function addMachine({ host, name, version = null }) {
     : [...machines.value, machine];
   await commit(next, id);
   restartUi();
-}
+});
 
-export async function selectMachine(id) {
+export const selectMachine = serialized(async id => {
   // Picking the machine that's already active just returns to it.
   if (id === activeMachineId.value) {
     showMachineSetup.value = false;
@@ -147,40 +156,40 @@ export async function selectMachine(id) {
   }
   await commit(machines.value, id);
   restartUi();
-}
+});
 
-export async function renameMachine(id, name) {
+export const renameMachine = serialized(async (id, name) => {
   const trimmed = name.trim();
   if (!trimmed) return;
   await commit(
     machines.value.map(m => (m.id === id ? { ...m, name: trimmed } : m)),
     activeMachineId.value,
   );
-}
+});
 
 // Remembers a machine's firmware version so the selector can warn about outdated machines.
-export async function updateMachineVersion(id, version) {
+export const updateMachineVersion = serialized(async (id, version) => {
   const current = machines.value.find(m => m.id === id);
   if (!current || !version || current.version === version) return;
   await commit(
     machines.value.map(m => (m.id === id ? { ...m, version } : m)),
     activeMachineId.value,
   );
-}
+});
 
-export async function removeMachine(id) {
+export const removeMachine = serialized(async id => {
   const wasActive = id === activeMachineId.value;
   await commit(
     machines.value.filter(m => m.id !== id),
     wasActive ? null : activeMachineId.value,
   );
   if (wasActive) restartUi();
-}
+});
 
-export async function disconnectMachine() {
+export const disconnectMachine = serialized(async () => {
   await commit(machines.value, null);
   restartUi();
-}
+});
 
 // WebSocket URL of the active machine, or null while none is selected.
 export function machineSocketUrl() {
