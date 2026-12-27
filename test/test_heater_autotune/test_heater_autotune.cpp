@@ -2,6 +2,7 @@
 #include <cmath>
 #include <freertos/task.h>
 #include <unity.h>
+#include <thread>
 
 static uint32_t nowMs;
 static bool relay, everOn;
@@ -11,7 +12,12 @@ struct EndOfIteration {};
 
 unsigned long millis() { return nowMs; }
 unsigned long micros() { return nowMs * 1000UL; }
-void delay(uint32_t ms) { nowMs += ms; }
+static void (*delayHook)();
+void delay(uint32_t ms) {
+    nowMs += ms;
+    if (delayHook)
+        delayHook();
+}
 static void digitalWrite(int, bool on) {
     relay = on;
     everOn |= on;
@@ -162,8 +168,44 @@ static void test_normal_task_keeps_cadence_across_wrap() {
     TEST_ASSERT_EQUAL_UINT32(8, nextWake);
 }
 
+static void test_duplicate_start_cannot_replace_pending_or_running_tune() {
+    Fixture f;
+    TEST_ASSERT_TRUE(f.heater.autotune(120, 4, 1000));
+    TEST_ASSERT_FALSE(f.heater.autotune(1, 2, 0));
+    static std::atomic<bool> start{false}, done{false};
+    bool accepted = false;
+    delayHook = [] {
+        if (nowMs == 5000)
+            start = true;
+        if (nowMs == 100000)
+            while (!done)
+                std::this_thread::yield();
+    };
+    std::thread reconnect([&] {
+        while (!start)
+            std::this_thread::yield();
+        for (int i = 0; i < 10000; ++i)
+            accepted |= f.heater.autotune(1, 2, 0);
+        done = true;
+    });
+    f.heater.loop();
+    start = true;
+    reconnect.join();
+    delayHook = nullptr;
+    TEST_ASSERT_FALSE(accepted);
+    TEST_ASSERT_GREATER_THAN_UINT32(120000, nowMs);
+    TEST_ASSERT_EQUAL(1, f.failures);
+    f.heater.stop();
+    TEST_ASSERT_TRUE(f.heater.autotune(30, 4, 0));
+    f.heater.stop();
+    f.heater.loop();
+    TEST_ASSERT_FALSE(f.heater.isAutotuning());
+    TEST_ASSERT_EQUAL(1, f.failures);
+}
+
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(test_duplicate_start_cannot_replace_pending_or_running_tune);
     RUN_TEST(test_hot_at_first_power_window);
     RUN_TEST(test_hot_during_power_window);
     RUN_TEST(test_fault_during_power_window);

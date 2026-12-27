@@ -49,7 +49,9 @@ void Heater::disableOutput() {
 void Heater::loop() {
     std::unique_lock<std::mutex> lock(mutex);
     const uint32_t cycle = generation;
-    if (autotuning) {
+    if (tuneState == TuneState::Pending) {
+        tuneState = TuneState::Running;
+        setupAutotune(pendingTune.seconds, pendingTune.window, pendingTune.watts);
         loopAutotune(lock, cycle);
         return;
     }
@@ -76,7 +78,7 @@ void Heater::setSetpoint(float setpoint) {
     std::lock_guard<std::mutex> lock(mutex);
     if (this->setpoint != setpoint) {
         this->setpoint = setpoint;
-        if (!autotuning) {
+        if (!isAutotuning()) {
             if (setpoint <= 0.0f)
                 disableOutput();
             else
@@ -97,7 +99,7 @@ void Heater::setTunings(float Kp, float Ki, float Kd) {
 
 void Heater::stop() {
     std::lock_guard<std::mutex> lock(mutex);
-    autotuning = false;
+    tuneState = TuneState::Idle;
     setpoint = 0.0f;
     disableOutput();
 }
@@ -119,13 +121,14 @@ void Heater::setFeedforwardScale(float combinedKff) {
     ESP_LOGI(LOG_TAG, "Combined feedforward gain (Kff) set to: %.3f output units per watt", combinedKff);
 }
 
-void Heater::autotune(int testTimeSec, int windowSize, int heaterWattage) {
+bool Heater::autotune(int testTimeSec, int windowSize, int heaterWattage) {
     std::lock_guard<std::mutex> lock(mutex);
-    if (autotuning)
-        return;
+    if (isAutotuning())
+        return false;
     disableOutput();
-    setupAutotune(testTimeSec, windowSize, heaterWattage);
-    autotuning = true;
+    pendingTune = {testTimeSec, windowSize, heaterWattage};
+    tuneState = TuneState::Pending;
+    return true;
 }
 
 void Heater::loopPid() {
@@ -167,7 +170,7 @@ bool Heater::checkAutotuneSafety(std::unique_lock<std::mutex> &lock) {
     if (!sensor->isErrorState() && std::isfinite(temperature) && temperature > 0.0f && temperature <= MAX_AUTOTUNE_TEMP)
         return true;
 
-    autotuning = false;
+    tuneState = TuneState::Idle;
     disableOutput();
     lock.unlock();
     ESP_LOGE(LOG_TAG, "Autotune aborted: sensor fault or unsafe temperature (%.1f°C)", temperature);
@@ -178,17 +181,16 @@ bool Heater::checkAutotuneSafety(std::unique_lock<std::mutex> &lock) {
 
 void Heater::loopAutotune(std::unique_lock<std::mutex> &lock, uint32_t cycle) {
     simplePid->setMode(SimplePID::Control::manual);
-    autotuner->reset();
     long microseconds;
     long loopInterval = (static_cast<long>(TUNER_OUTPUT_SPAN) - 1L) * 1000L;
-    while (autotuning && !autotuner->isFinished()) {
+    while (tuneState == TuneState::Running && !autotuner->isFinished()) {
         microseconds = micros();
         if (!checkAutotuneSafety(lock))
             return;
         output = autotuner->maxPowerOn ? TUNER_OUTPUT_SPAN : 0.0f;
         ESP_LOGI(LOG_TAG, "Autotuner Cycle: Temperature=%.2f", temperature);
         autotuner->update(temperature, millis() / 1000.0f);
-        while (autotuning && micros() - microseconds < loopInterval) {
+        while (tuneState == TuneState::Running && micros() - microseconds < loopInterval) {
             if (!checkAutotuneSafety(lock))
                 return;
             softPwm(TUNER_OUTPUT_SPAN);
@@ -200,7 +202,7 @@ void Heater::loopAutotune(std::unique_lock<std::mutex> &lock, uint32_t cycle) {
         }
     }
     disableOutput();
-    autotuning = false;
+    tuneState = TuneState::Idle;
     if (autotuner->isTimedOut()) {
         // Reaction/inflection never detected in window. Keep NVS PID — never
         // call pid_callback with zeros (#672 crash). Use dedicated
