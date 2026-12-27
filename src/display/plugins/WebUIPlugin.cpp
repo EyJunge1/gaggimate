@@ -1014,60 +1014,42 @@ static String profileImageTempPath(const String &id) { return String(profile_ima
 void WebUIPlugin::handleProfileImageBody(AsyncWebServerRequest *request, uint8_t *data, size_t len, size_t index, size_t total) {
     if (request->method() != HTTP_POST)
         return;
-    const String id = request->arg("id");
     if (index == 0) {
-        if (imageUploadFile)
-            imageUploadFile.close();
-        imageUploadRequest = request;
-        imageUploadError = "";
-        if (!controller->isSDCard())
-            imageUploadError = "No SD card";
-        else if (controller->isUpdating())
-            imageUploadError = "Update in progress";
-        else if (!profile_image::isValidId(id) || !profileManager->profileExists(id))
-            imageUploadError = "Unknown profile";
-        else if (total != profile_image::FILE_BYTES || len < profile_image::HEADER_BYTES)
-            imageUploadError = "Image must be 300x300";
-        else {
-            uint32_t header = 0;
-            memcpy(&header, data, sizeof(header));
-            if (header != profile_image::HEADER)
-                imageUploadError = "Invalid image header";
+        const String id = request->arg("id");
+        if (!controller->isSDCard() || controller->isUpdating() || !profile_image::isValidId(id) ||
+            !profileManager->profileExists(id))
+            return;
+        if (total != profile_image::FILE_BYTES || len < profile_image::HEADER_BYTES)
+            return;
+        uint32_t header = 0;
+        memcpy(&header, data, sizeof(header));
+        if (header != profile_image::HEADER)
+            return;
+        SD_MMC.mkdir(profile_image::DIR);
+        if (!imageUpload.begin(SD_MMC, request, profileImageTempPath(id))) {
+            request->setAttribute("imageWriteFailed", true);
+            return;
         }
-        if (imageUploadError.isEmpty()) {
-            SD_MMC.mkdir(profile_image::DIR);
-            imageUploadFile = SD_MMC.open(profileImageTempPath(id), FILE_WRITE);
-            if (!imageUploadFile)
-                imageUploadError = "Could not write to SD card";
-        }
+        request->onDisconnect([this, request]() { imageUpload.cancel(SD_MMC, request); });
     }
-    if (request != imageUploadRequest || !imageUploadError.isEmpty() || !imageUploadFile)
-        return;
-    if (imageUploadFile.write(data, len) != len) {
-        imageUploadError = "Could not write to SD card";
-        imageUploadFile.close();
-        SD_MMC.remove(profileImageTempPath(id));
-        return;
-    }
-    if (index + len == total) {
-        imageUploadFile.close();
-        SD_MMC.remove(profile_image::path(id));
-        if (!SD_MMC.rename(profileImageTempPath(id).c_str(), profile_image::path(id).c_str()))
-            imageUploadError = "Could not write to SD card";
-    }
+    if (imageUpload.owns(request) && !imageUpload.append(SD_MMC, request, index, data, len))
+        request->setAttribute("imageWriteFailed", true);
 }
 
 void WebUIPlugin::handleProfileImage(AsyncWebServerRequest *request) {
     const String id = request->arg("id");
     if (!controller->isSDCard()) {
+        imageUpload.cancel(SD_MMC, request);
         request->send(404, "text/plain", "No SD card");
         return;
     }
     if (controller->isUpdating()) {
+        imageUpload.cancel(SD_MMC, request);
         request->send(503, "text/plain", "Update in progress");
         return;
     }
     if (!profile_image::isValidId(id)) {
+        imageUpload.cancel(SD_MMC, request);
         request->send(400, "text/plain", "Invalid profile id");
         return;
     }
@@ -1079,22 +1061,25 @@ void WebUIPlugin::handleProfileImage(AsyncWebServerRequest *request) {
             request->send(404, "text/plain", "No image");
         return;
     case HTTP_DELETE:
-        SD_MMC.remove(profile_image::path(id));
+        if (!profile_image::erase(SD_MMC, profile_image::path(id))) {
+            request->send(500, "text/plain", "Could not remove image");
+            return;
+        }
         pluginManager->trigger("profiles:image:change", "id", id);
         request->send(200, "application/json", "{}");
         return;
     case HTTP_POST: {
-        if (request != imageUploadRequest) {
-            request->send(400, "text/plain", "Image must be 300x300");
+        if (request->getAttribute("imageWriteFailed", false)) {
+            request->send(500, "text/plain", "Could not write to SD card");
             return;
         }
-        imageUploadRequest = nullptr;
-        if (imageUploadFile) {
-            imageUploadFile.close(); // body ended short of Content-Length
-            imageUploadError = "Incomplete upload";
+        if (!imageUpload.owns(request) || !profileManager->profileExists(id)) {
+            imageUpload.cancel(SD_MMC, request);
+            request->send(400, "text/plain", "Invalid or interrupted profile image upload");
+            return;
         }
-        if (!imageUploadError.isEmpty()) {
-            request->send(400, "text/plain", imageUploadError);
+        if (!imageUpload.finish(SD_MMC, request, profile_image::path(id), profile_image::FILE_BYTES)) {
+            request->send(500, "text/plain", "Could not save complete image");
             return;
         }
         pluginManager->trigger("profiles:image:change", "id", id);
