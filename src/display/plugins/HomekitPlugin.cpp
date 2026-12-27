@@ -19,17 +19,17 @@ HomekitAccessory::HomekitAccessory(change_callback_t callback)
 }
 
 boolean HomekitAccessory::update() {
-    if (targetState->getVal() != targetState->getNewVal()) {
-        state->setVal(targetState->getNewVal());
-        this->callback();
-    }
-    if (targetTemperature->getVal() != targetTemperature->getNewVal()) {
-        this->callback();
+    const bool powerChanged = targetState->updated();
+    const bool tempChanged = targetTemperature->updated();
+    if (powerChanged || tempChanged) {
+        const bool active = (powerChanged ? targetState->getNewVal<int>() : targetState->getVal<int>()) == 1;
+        const float temperature = tempChanged ? targetTemperature->getNewVal<float>() : targetTemperature->getVal<float>();
+        if (powerChanged)
+            state->setVal(active ? 1 : 0);
+        callback({active, temperature});
     }
     return true;
 }
-
-boolean HomekitAccessory::getState() const { return targetState->getVal() == 1; }
 
 void HomekitAccessory::setState(bool active) const {
     this->targetState->setVal(active ? 1 : 0, true);
@@ -40,17 +40,11 @@ void HomekitAccessory::setCurrentTemperature(float temperatureValue) const { cur
 
 void HomekitAccessory::setTargetTemperature(float temperatureValue) const { targetTemperature->setVal(temperatureValue, true); }
 
-float HomekitAccessory::getTargetTemperature() const { return targetTemperature->getVal(); }
-
 HomekitPlugin::HomekitPlugin(String wifiSsid, String wifiPassword)
     : spanAccessory(nullptr), accessoryInformation(nullptr), identify(nullptr), accessory(nullptr), controller(nullptr) {
     this->wifiSsid = std::move(wifiSsid);
     this->wifiPassword = std::move(wifiPassword);
 }
-
-bool HomekitPlugin::hasAction() const { return actionRequired; }
-
-void HomekitPlugin::clearAction() { actionRequired = false; }
 
 void HomekitPlugin::setup(Controller *controller, PluginManager *pluginManager) {
     this->controller = controller;
@@ -68,7 +62,10 @@ void HomekitPlugin::setup(Controller *controller, PluginManager *pluginManager) 
         spanAccessory = new SpanAccessory();
         accessoryInformation = new Service::AccessoryInformation();
         identify = new Characteristic::Identify();
-        accessory = new HomekitAccessory([this]() { this->actionRequired = true; });
+        accessory = new HomekitAccessory([this](HomekitTarget target) {
+            std::lock_guard<std::mutex> lock(mutex);
+            pending = target;
+        });
         homeSpan.autoPoll();
     });
 
@@ -92,13 +89,20 @@ void HomekitPlugin::setup(Controller *controller, PluginManager *pluginManager) 
 }
 
 void HomekitPlugin::loop() {
-    if (!actionRequired || controller == nullptr || accessory == nullptr)
+    if (!controller)
         return;
-    if (accessory->getState() && controller->getMode() == MODE_STANDBY) {
+    HomekitTarget target;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (!pending)
+            return;
+        target = *pending;
+        pending.reset();
+    }
+    if (target.active && controller->getMode() == MODE_STANDBY) {
         controller->deactivateStandby();
-    } else if (!accessory->getState() && controller->getMode() != MODE_STANDBY) {
+    } else if (!target.active && controller->getMode() != MODE_STANDBY) {
         controller->activateStandby();
     }
-    controller->setTargetTemp(accessory->getTargetTemperature());
-    actionRequired = false;
+    controller->setTargetTemp(target.temperature);
 }
