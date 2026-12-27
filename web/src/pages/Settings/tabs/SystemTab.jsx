@@ -1,7 +1,7 @@
 import { useCallback, useContext, useEffect, useRef, useState } from 'preact/hooks';
 import { Trans, useLingui } from '@lingui/react/macro';
 import { ApiServiceContext, machine } from '../../../services/ApiService.js';
-import { downloadJson } from '../../../utils/download.js';
+import { downloadJson, reportDownloadError } from '../../../utils/download.js';
 import { SystemTabSkeleton } from '../../../components/skeletons/SettingsSkeletons.jsx';
 import { FontAwesomeIcon } from '@fortawesome/react-fontawesome';
 import { faCheck } from '@fortawesome/free-solid-svg-icons/faCheck';
@@ -292,9 +292,9 @@ export function SystemTab() {
         coredump,
       };
       const ts = Date.now();
-      downloadJson(supportFile, `support-${ts}.dat`);
+      await downloadJson(supportFile, `support-${ts}.dat`);
     } catch (e) {
-      console.error('Error downloading support data:', e);
+      reportDownloadError(e);
     }
   }, [formData]);
 

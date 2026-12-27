@@ -664,7 +664,7 @@ export function useShotChartReplayExport({
       });
 
       setReplayExportStatusSafely({ status: 'downloading', error: null });
-      downloadBlob(
+      await downloadBlob(
         blob,
         buildReplayExportFilename(shotData, exportConfig.includeLegend, exportConfig.exportFormat),
       );
@@ -719,7 +719,7 @@ export function useShotChartReplayExport({
         signal: abortController.signal,
       });
       setReplayExportStatusSafely({ status: 'downloading', error: null });
-      downloadBlob(blob, buildReplayImageFilename(shotData, exportConfig.includeLegend));
+      await downloadBlob(blob, buildReplayImageFilename(shotData, exportConfig.includeLegend));
       restoreReplayVisualSnapshot(visualSnapshot);
       setReplayExportStatusSafely({ status: 'idle', error: null });
     } catch (error) {

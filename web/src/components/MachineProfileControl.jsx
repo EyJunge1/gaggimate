@@ -238,7 +238,7 @@ export function MachineProfileControl({
           !!saved.machineHardwareConfiguration,
         ),
       });
-      downloadJson(profile, `${id}.json`);
+      await downloadJson(profile, `${id}.json`);
       setError('');
     } catch (err) {
       setError(err.message);
