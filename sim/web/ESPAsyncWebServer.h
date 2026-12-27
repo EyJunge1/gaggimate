@@ -7,6 +7,7 @@
 #include "FS.h"
 #include "Print.h"
 #include "WString.h"
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -68,9 +69,21 @@ using AwsResponseFiller = std::function<size_t(uint8_t *, size_t, size_t)>;
 
 class AsyncWebServer;
 
+struct SimOutput {
+    using Clock = std::chrono::steady_clock;
+    std::string bytes;
+    size_t offset = 0;
+    Clock::time_point progress;
+    bool failed = false;
+    bool closing = false;
+
+    void append(const void *data, size_t len);
+    bool flush(int fd);
+};
+
 class AsyncWebServerRequest {
   public:
-    AsyncWebServerRequest(int fd, AsyncWebServer *server) : _fd(fd), _server(server) {}
+    AsyncWebServerRequest(SimOutput &out, AsyncWebServer *server) : _out(out), _server(server) {}
 
     const String &url() const { return _url; }
     int method() const { return _method; }
@@ -96,7 +109,7 @@ class AsyncWebServerRequest {
     int _method = HTTP_GET;
     std::map<std::string, std::string> _args;
     std::string _body;
-    int _fd;
+    SimOutput &_out;
     AsyncWebServer *_server;
 };
 
@@ -110,7 +123,8 @@ using AsyncWebSocketSharedBuffer = std::shared_ptr<std::vector<uint8_t>>;
 
 class AsyncWebSocketClient {
   public:
-    AsyncWebSocketClient(uint32_t id, int fd) : _id(id), _fd(fd) {}
+    AsyncWebSocketClient(uint32_t id, int fd, SimOutput &out) : _out(out), _id(id), _fd(fd) {}
+    SimOutput &_out;
     uint32_t id() const { return _id; }
     int fd() const { return _fd; }
     void setCloseClientOnQueueFull(bool) {}
@@ -217,6 +231,7 @@ class AsyncWebServer {
 
     struct Conn {
         int fd;
+        std::unique_ptr<SimOutput> out = std::make_unique<SimOutput>();
         std::string inbuf;
         bool isWs = false;
         AsyncWebSocketClient *client = nullptr;

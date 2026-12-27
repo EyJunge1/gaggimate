@@ -125,22 +125,49 @@ std::string base64(const uint8_t *data, size_t len) {
     return out;
 }
 
-void sendAll(int fd, const void *data, size_t len) {
-    const char *p = (const char *)data;
-    size_t sent = 0;
-    while (sent < len) {
-        ssize_t n = ::send(fd, p + sent, len - sent, 0);
-        if (n > 0) {
-            sent += n;
-        } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
-            continue;
-        } else {
-            break;
-        }
+} // namespace
+
+void SimOutput::append(const void *data, size_t len) {
+    constexpr size_t limit = 16 * 1024 * 1024;
+    if (failed || closing || !len)
+        return;
+    if (len > limit - (bytes.size() - offset)) {
+        failed = true;
+        return;
     }
+    if (bytes.empty())
+        progress = Clock::now();
+    if (offset && (offset >= bytes.size() / 2 || bytes.size() + len > limit)) {
+        bytes.erase(0, offset);
+        offset = 0;
+    }
+    bytes.append(static_cast<const char *>(data), len);
 }
 
-void sendWsFrame(int fd, uint8_t opcode, const uint8_t *data, size_t len) {
+bool SimOutput::flush(int fd) {
+    if (failed || bytes.empty())
+        return !failed && !closing;
+    if (Clock::now() - progress >= std::chrono::seconds(5))
+        return false;
+    // One bounded syscall per client per UI tick, including on EAGAIN.
+    int flags = 0;
+#ifdef MSG_NOSIGNAL
+    flags = MSG_NOSIGNAL;
+#endif
+    ssize_t n = ::send(fd, bytes.data() + offset, std::min<size_t>(65536, bytes.size() - offset), flags);
+    if (n <= 0)
+        return n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR);
+    progress = Clock::now();
+    offset += n;
+    if (offset == bytes.size()) {
+        bytes.clear();
+        offset = 0;
+    }
+    return !closing || !bytes.empty();
+}
+
+namespace {
+void sendWsFrame(SimOutput &out, uint8_t opcode, const uint8_t *data, size_t len) {
     std::string frame;
     frame.push_back((char)(0x80 | opcode));
     if (len < 126) {
@@ -154,20 +181,20 @@ void sendWsFrame(int fd, uint8_t opcode, const uint8_t *data, size_t len) {
         for (int i = 7; i >= 0; i--)
             frame.push_back((char)((len >> (i * 8)) & 0xff));
     }
-    sendAll(fd, frame.data(), frame.size());
+    out.append(frame.data(), frame.size());
     if (len)
-        sendAll(fd, data, len);
+        out.append(data, len);
 }
 } // namespace
 
 // ---- WebSocket client/socket ----------------------------------------------
 void AsyncWebSocketClient::text(AsyncWebSocketSharedBuffer buffer) {
     if (buffer) {
-        sendWsFrame(_fd, WS_TEXT, buffer->data(), buffer->size());
+        sendWsFrame(_out, WS_TEXT, buffer->data(), buffer->size());
     }
 }
 void AsyncWebSocketClient::text(const String &message) {
-    sendWsFrame(_fd, WS_TEXT, (const uint8_t *)message.c_str(), message.length());
+    sendWsFrame(_out, WS_TEXT, (const uint8_t *)message.c_str(), message.length());
 }
 
 void AsyncWebSocket::text(uint32_t id, const String &message) {
@@ -180,19 +207,19 @@ void AsyncWebSocket::text(uint32_t id, AsyncWebSocketSharedBuffer buffer) {
         return;
     for (auto *c : _clients)
         if (c->id() == id)
-            sendWsFrame(c->fd(), WS_TEXT, buffer->data(), buffer->size());
+            sendWsFrame(c->_out, WS_TEXT, buffer->data(), buffer->size());
 }
 void AsyncWebSocket::textAll(AsyncWebSocketSharedBuffer buffer) {
     if (!buffer)
         return;
     for (auto *c : _clients)
-        sendWsFrame(c->fd(), WS_TEXT, buffer->data(), buffer->size());
+        sendWsFrame(c->_out, WS_TEXT, buffer->data(), buffer->size());
 }
 void AsyncWebSocket::closeAll() {
     for (auto *c : _clients) {
         uint8_t close[] = {0x03, 0xe9};
-        sendWsFrame(c->fd(), 0x8, close, 2);
-        delete c;
+        sendWsFrame(c->_out, 0x8, close, 2);
+        c->_out.closing = true;
     }
     _clients.clear();
 }
@@ -215,7 +242,7 @@ static std::string httpReason(int code) {
     }
 }
 
-static void writeResponse(int fd, AsyncWebServerResponse *resp) {
+static void writeResponse(SimOutput &out, AsyncWebServerResponse *resp) {
     const uint8_t *body = resp->_blob ? resp->_blob : (const uint8_t *)resp->_body.data();
     size_t bodyLen = resp->_blob ? resp->_blobLen : resp->_body.size();
     std::string head = "HTTP/1.1 " + std::to_string(resp->_code) + " " + httpReason(resp->_code) + "\r\n";
@@ -226,9 +253,9 @@ static void writeResponse(int fd, AsyncWebServerResponse *resp) {
     // The companion app (web/, `vite --mode app`) is served from another origin; let it talk to the simulator.
     head += "Access-Control-Allow-Origin: *\r\n";
     head += "Connection: close\r\n\r\n";
-    sendAll(fd, head.data(), head.size());
+    out.append(head.data(), head.size());
     if (bodyLen)
-        sendAll(fd, body, bodyLen);
+        out.append(body, bodyLen);
 }
 
 AsyncWebServerResponse *AsyncWebServerRequest::beginResponse(int code, const String &contentType, const uint8_t *content,
@@ -256,7 +283,7 @@ AsyncResponseStream *AsyncWebServerRequest::beginResponseStream(const String &co
 }
 
 void AsyncWebServerRequest::send(AsyncWebServerResponse *response) {
-    writeResponse(_fd, response);
+    writeResponse(_out, response);
     delete response;
 }
 void AsyncWebServerRequest::send(int code, const String &contentType, const String &body) {
@@ -264,7 +291,7 @@ void AsyncWebServerRequest::send(int code, const String &contentType, const Stri
     r._code = code;
     r._contentType = contentType;
     r._body.assign(body.c_str(), body.length());
-    writeResponse(_fd, &r);
+    writeResponse(_out, &r);
 }
 void AsyncWebServerRequest::send(FS &fs, const String &path, const String &contentType) {
     File f = fs.open(path.c_str(), "r");
@@ -279,13 +306,13 @@ void AsyncWebServerRequest::send(FS &fs, const String &path, const String &conte
     while ((n = f.read(chunk, sizeof(chunk))) > 0)
         r._body.append((const char *)chunk, n);
     f.close();
-    writeResponse(_fd, &r);
+    writeResponse(_out, &r);
 }
 void AsyncWebServerRequest::redirect(const String &url) {
     AsyncWebServerResponse r;
     r._code = 302;
     r.addHeader("Location", url);
-    writeResponse(_fd, &r);
+    writeResponse(_out, &r);
 }
 
 // ---- server ----------------------------------------------------------------
@@ -322,8 +349,10 @@ void AsyncWebServer::begin() {
 void AsyncWebServer::end() {
     if (_listenFd < 0)
         return;
-    for (auto &c : _conns)
+    for (auto &c : _conns) {
+        delete c.client;
         close(c.fd);
+    }
     _conns.clear();
     close(_listenFd);
     _listenFd = -1;
@@ -335,8 +364,14 @@ void AsyncWebServer::acceptNew() {
         int fd = accept(_listenFd, nullptr, nullptr);
         if (fd < 0)
             break;
-        fcntl(fd, F_SETFL, O_NONBLOCK);
+        if (fcntl(fd, F_SETFL, O_NONBLOCK) < 0) {
+            close(fd);
+            continue;
+        }
         int one = 1;
+#ifdef SO_NOSIGPIPE
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
         setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
         _conns.push_back(Conn{fd});
     }
@@ -350,7 +385,7 @@ void AsyncWebServer::pump() {
         Conn &c = _conns[i];
         char tmp[8192];
         bool dead = false;
-        while (true) {
+        while (!c.out->closing) {
             ssize_t n = recv(c.fd, tmp, sizeof(tmp), 0);
             if (n > 0) {
                 c.inbuf.append(tmp, n);
@@ -364,13 +399,13 @@ void AsyncWebServer::pump() {
                 break;
             }
         }
-        if (!dead) {
+        if (!dead && !c.out->closing) {
             if (c.isWs)
                 handleWsFrames(c);
             else
-                dead = handleHttp(c); // returns true => response sent, close
+                c.out->closing = handleHttp(c);
         }
-        if (dead) {
+        if (dead || !c.out->flush(c.fd)) {
             if (c.isWs && c.client && _ws) {
                 _ws->_handler(_ws, c.client, WS_EVT_DISCONNECT, nullptr, nullptr, 0);
                 _ws->_clients.erase(std::remove(_ws->_clients.begin(), _ws->_clients.end(), c.client), _ws->_clients.end());
@@ -485,10 +520,10 @@ bool AsyncWebServer::handleHttp(Conn &c) {
         std::string resp = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
                            "Sec-WebSocket-Accept: " +
                            base64(digest, 20) + "\r\n\r\n";
-        sendAll(c.fd, resp.data(), resp.size());
+        c.out->append(resp.data(), resp.size());
         c.isWs = true;
         static uint32_t s_nextId = 1;
-        c.client = new AsyncWebSocketClient(s_nextId++, c.fd);
+        c.client = new AsyncWebSocketClient(s_nextId++, c.fd, *c.out);
         _ws->_clients.push_back(c.client);
         _ws->_handler(_ws, c.client, WS_EVT_CONNECT, nullptr, nullptr, 0);
         c.inbuf.erase(0, bodyStart + contentLen);
@@ -507,11 +542,11 @@ bool AsyncWebServer::handleHttp(Conn &c) {
         const std::string head = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\n"
                                  "Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS\r\n"
                                  "Access-Control-Allow-Headers: *\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-        sendAll(c.fd, head.data(), head.size());
+        c.out->append(head.data(), head.size());
         return true;
     }
 
-    AsyncWebServerRequest req(c.fd, this);
+    AsyncWebServerRequest req(*c.out, this);
     req._url = String(path.c_str());
     req._body = body;
     req._method = method == "POST" ? HTTP_POST : method == "PUT" ? HTTP_PUT : method == "DELETE" ? HTTP_DELETE : HTTP_GET;
@@ -607,10 +642,11 @@ void AsyncWebServer::handleWsFrames(Conn &c) {
 
         if (opcode == 0x8) { // close
             uint8_t close[] = {0x03, 0xe9};
-            sendWsFrame(c.fd, 0x8, close, 2);
+            sendWsFrame(*c.out, 0x8, close, 2);
+            c.out->closing = true;
             return;
         } else if (opcode == 0x9) { // ping -> pong
-            sendWsFrame(c.fd, 0xA, payload.data(), payload.size());
+            sendWsFrame(*c.out, 0xA, payload.data(), payload.size());
         } else if (opcode == 0x1 || opcode == 0x2 || opcode == 0x0) {
             AwsFrameInfo info;
             info.opcode = opcode == 0x2 ? WS_BINARY : WS_TEXT;
