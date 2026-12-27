@@ -100,7 +100,7 @@ function ProfileEditor({ id }) {
   const apiService = useContext(ApiServiceContext);
   const { invalidate: invalidateProfiles } = useProfileList();
   const location = useLocation();
-  const { data, setData, saving, loading, error, retry, onSave } = useProfileDraft(
+  const { data, setData, saving, loading, error, saveError, retry, onSave } = useProfileDraft(
     id,
     connected.value,
     apiService,
@@ -109,9 +109,14 @@ function ProfileEditor({ id }) {
     () => location.route('/profiles'),
   );
   const onConvert = () => setData({ ...data, type: 'pro' });
+  const message = saveError instanceof RangeError ? t`Profile is too large.` : saveError?.message;
   const alert = error && (
     <div role='alert' className='alert alert-error mb-4'>
-      {error === 'save' ? t`Could not save profile.` : t`Could not load profile.`}
+      {message
+        ? t`Save failed: ${message}`
+        : error === 'save'
+          ? t`Could not save profile.`
+          : t`Could not load profile.`}
       <button
         className='btn'
         onClick={error === 'save' ? () => onSave(data) : retry}

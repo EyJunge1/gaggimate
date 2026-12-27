@@ -6,6 +6,7 @@ export function useProfileDraft(id, connected, api, createProfile, invalidate, d
   const [saving, setSaving] = useState(false);
   const [loading, setLoading] = useState(id !== 'new');
   const [error, setError] = useState(null);
+  const [saveError, setSaveError] = useState(null);
   const [attempt, setAttempt] = useState(0);
   const dirty = useRef(false);
   const revision = useRef(0);
@@ -61,12 +62,15 @@ export function useProfileDraft(id, connected, api, createProfile, invalidate, d
     setError(null);
     try {
       const response = await api.request({ tp: 'req:profiles:save', profile });
-      if (!response || response.error) throw new Error('Save failed');
+      if (!response || response.error) throw new Error(response?.error);
       if (version !== revision.current) return;
       await invalidate();
       if (version === revision.current) done();
-    } catch {
-      if (pending.current === token) setError('save');
+    } catch (cause) {
+      if (pending.current === token) {
+        setSaveError(cause instanceof Error ? cause : null);
+        setError('save');
+      }
     } finally {
       if (pending.current === token) {
         pending.current = false;
@@ -74,5 +78,14 @@ export function useProfileDraft(id, connected, api, createProfile, invalidate, d
       }
     }
   }
-  return { data, setData, loading, saving, error, onSave, retry: () => setAttempt(n => n + 1) };
+  return {
+    data,
+    setData,
+    loading,
+    saving,
+    error,
+    saveError: error === 'save' ? saveError : null,
+    onSave,
+    retry: () => setAttempt(n => n + 1),
+  };
 }

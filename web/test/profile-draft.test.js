@@ -88,3 +88,24 @@ test('load and save failures allow retry, late save cannot navigate another prof
   });
   assert.equal(e.done, 1);
 });
+
+test('oversize and machine save errors preserve the draft and clear on retry', async () => {
+  const e = editor();
+  e.open('new');
+  const profile = e.draft.data;
+  for (const result of [new RangeError(), { error: 'Rejected' }, {}]) {
+    await act(async () => {
+      const save = e.draft.onSave(profile);
+      const request = e.requests.at(-1);
+      if (result instanceof Error) request.reject(result);
+      else request.resolve(result);
+      await save;
+    });
+    assert.equal(e.draft.data, profile);
+    assert.equal(e.draft.saving, false);
+    if (result instanceof Error) assert.equal(e.draft.saveError, result);
+    else if (result.error) assert.equal(e.draft.saveError.message, result.error);
+    else assert.equal(e.draft.saveError, null);
+  }
+  assert.equal(e.done, 1);
+});
