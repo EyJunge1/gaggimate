@@ -39,7 +39,16 @@ void Heater::setupAutotune(int testTimeSec, int windowSize, int heaterWattage) {
 }
 
 void Heater::loop() {
-    if (autotuning) {
+    if (isAutotuning()) {
+        TuneRequest request;
+        {
+            std::lock_guard<std::mutex> lock(tuneMutex);
+            if (tuneState != TuneState::Pending)
+                return;
+            request = pendingTune;
+            tuneState = TuneState::Running;
+        }
+        setupAutotune(request.seconds, request.window, request.watts);
         loopAutotune();
         return;
     }
@@ -71,7 +80,8 @@ void Heater::setTunings(float Kp, float Ki, float Kd) {
 }
 
 void Heater::stop() {
-    autotuning = false;
+    std::lock_guard<std::mutex> lock(tuneMutex);
+    tuneState = TuneState::Idle;
     setSetpoint(0.0f);
     requestOutput(false); // cut the relay now instead of on the heater task's next tick
 }
@@ -92,9 +102,13 @@ void Heater::setFeedforwardScale(float combinedKff) {
     ESP_LOGI(LOG_TAG, "Combined feedforward gain (Kff) set to: %.3f output units per watt", combinedKff);
 }
 
-void Heater::autotune(int testTimeSec, int windowSize, int heaterWattage) {
-    setupAutotune(testTimeSec, windowSize, heaterWattage);
-    autotuning = true;
+bool Heater::autotune(int testTimeSec, int windowSize, int heaterWattage) {
+    std::lock_guard<std::mutex> lock(tuneMutex);
+    if (isAutotuning())
+        return false;
+    pendingTune = {testTimeSec, windowSize, heaterWattage};
+    tuneState = TuneState::Pending;
+    return true;
 }
 
 void Heater::loopPid() {
@@ -140,7 +154,8 @@ bool Heater::checkAutotuneSafety() {
         return true;
 
     output = 0.0f;
-    autotuning = false;
+    auto running = TuneState::Running;
+    tuneState.compare_exchange_strong(running, TuneState::Idle);
     requestOutput(false);
     ESP_LOGE(LOG_TAG, "Autotune aborted: sensor fault or unsafe temperature (%.1f°C)", temperature);
     if (error_callback)
@@ -150,17 +165,16 @@ bool Heater::checkAutotuneSafety() {
 
 void Heater::loopAutotune() {
     simplePid->setMode(SimplePID::Control::manual);
-    autotuner->reset();
     long microseconds;
     long loopInterval = (static_cast<long>(TUNER_OUTPUT_SPAN) - 1L) * 1000L;
-    while (autotuning && !autotuner->isFinished()) {
+    while (tuneState == TuneState::Running && !autotuner->isFinished()) {
         microseconds = micros();
         if (!checkAutotuneSafety())
             return;
         output = autotuner->maxPowerOn ? TUNER_OUTPUT_SPAN : 0.0f;
         ESP_LOGI(LOG_TAG, "Autotuner Cycle: Temperature=%.2f", temperature);
         autotuner->update(temperature, millis() / 1000.0f);
-        while (autotuning && micros() - microseconds < loopInterval) {
+        while (tuneState == TuneState::Running && micros() - microseconds < loopInterval) {
             if (!checkAutotuneSafety())
                 return;
             softPwm(TUNER_OUTPUT_SPAN);
@@ -169,7 +183,8 @@ void Heater::loopAutotune() {
     }
     output = 0.0f;
     softPwm(TUNER_OUTPUT_SPAN);
-    if (!autotuning.exchange(false)) {
+    auto running = TuneState::Running;
+    if (!tuneState.compare_exchange_strong(running, TuneState::Idle)) {
         ESP_LOGW(LOG_TAG, "Autotune aborted by safety stop");
         return;
     }

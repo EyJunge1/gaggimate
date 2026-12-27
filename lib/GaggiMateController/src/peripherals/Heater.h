@@ -10,6 +10,7 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <memory>
+#include <mutex>
 
 constexpr float MAX_AUTOTUNE_TEMP = 125.0f;
 constexpr float TUNER_OUTPUT_SPAN = 1000.0f;
@@ -34,8 +35,8 @@ class Heater {
     float getSetpoint() { return setpoint; };
     float getDutyCycle() const { return output / TUNER_OUTPUT_SPAN * 100.0f; }
     void setTunings(float Kp, float Ki, float Kd);
-    void autotune(int testTimeSec, int windowSize, int heaterWattage);
-    bool isAutotuning() const { return autotuning; }
+    bool autotune(int testTimeSec, int windowSize, int heaterWattage);
+    bool isAutotuning() const { return tuneState != TuneState::Idle; }
     // Safety off: clears the setpoint and aborts a running autotune.
     void stop();
     // Must be attached before setup() starts the heater task.
@@ -76,7 +77,12 @@ class Heater {
     unsigned long windowStartTime = 0;
 
     // Autotune variables
-    std::atomic<bool> autotuning{false};
+    enum class TuneState { Idle, Pending, Running };
+    std::atomic<TuneState> tuneState{TuneState::Idle};
+    std::mutex tuneMutex;
+    struct TuneRequest {
+        int seconds, window, watts;
+    } pendingTune{};
     // Stashed at autotune-start (BLE field 3) so loopAutotune can derive
     // combinedKff = 1000 / wattage on completion. 0 ⇒ caller didn't supply
     // wattage (older display firmware) ⇒ skip combinedKff derivation.
