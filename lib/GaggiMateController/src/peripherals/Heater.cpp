@@ -48,6 +48,7 @@ void Heater::disableOutput() {
 
 void Heater::loop() {
     std::unique_lock<std::mutex> lock(mutex);
+    applyPendingGains();
     const uint32_t cycle = generation;
     if (tuneState == TuneState::Pending) {
         tuneState = TuneState::Running;
@@ -90,6 +91,14 @@ void Heater::setSetpoint(float setpoint) {
 
 void Heater::setTunings(float Kp, float Ki, float Kd) {
     std::lock_guard<std::mutex> lock(mutex);
+    pendingGains = Gains{Kp, Ki, Kd};
+}
+
+void Heater::applyPendingGains() {
+    if (!pendingGains)
+        return;
+    const auto [Kp, Ki, Kd] = *pendingGains;
+    pendingGains.reset();
     if (simplePid->getKp() != Kp || simplePid->getKi() != Ki || simplePid->getKd() != Kd) {
         simplePid->setControllerPIDGains(Kp, Ki, Kd, 0.0f);
         simplePid->reset();
@@ -238,8 +247,8 @@ void Heater::loopAutotune(std::unique_lock<std::mutex> &lock, uint32_t cycle) {
         return;
     }
 
-    simplePid->setControllerPIDGains(kp, ki, kd, 0.0f);
-    simplePid->reset();
+    pendingGains = Gains{kp, ki, kd};
+    applyPendingGains();
     combinedKff = kffFromWattage;
 
     ESP_LOGI(LOG_TAG, "Autotuning finished: Kp=%.4f, Ki=%.4f, Kd=%.4f, Kff=%.4f", autotuner->getKp() * 1000.0f,

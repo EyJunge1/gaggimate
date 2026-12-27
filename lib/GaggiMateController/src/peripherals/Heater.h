@@ -8,6 +8,7 @@
 #include <freertos/task.h>
 #include <memory>
 #include <mutex>
+#include <optional>
 
 constexpr float MAX_AUTOTUNE_TEMP = 125.0f;
 constexpr float TUNER_OUTPUT_SPAN = 1000.0f;
@@ -50,6 +51,11 @@ class Heater {
     void setFeedforwardScale(float combinedKff); // Set combined Kff value (output units per watt)
 
   private:
+    struct Gains {
+        float kp, ki, kd;
+    };
+    std::optional<Gains> pendingGains;
+    void applyPendingGains();
     void setupPid();
     void setupAutotune(int testTimeSec, int windowSize, int heaterWattage);
     void loopPid();

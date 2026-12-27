@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cmath>
+#include <thread>
 #include <freertos/task.h>
 #include <unity.h>
 #include <thread>
@@ -203,9 +204,35 @@ static void test_duplicate_start_cannot_replace_pending_or_running_tune() {
     TEST_ASSERT_EQUAL(1, f.failures);
 }
 
+static void test_gains_during_mode_changes() {
+    Fixture f;
+    std::atomic<bool> running{true};
+    std::thread settings([&] {
+        while (running) {
+            f.heater.setTunings(20, 1, 2);
+            f.heater.setTunings(30, 2, 1);
+        }
+    });
+    for (int i = 0; i < 5000; ++i) {
+        f.heater.setSetpoint(0);
+        f.heater.loop();
+        delay(1000);
+        f.heater.setSetpoint(40);
+        f.heater.loop();
+    }
+    running = false;
+    settings.join();
+    f.heater.setTunings(40, 2, 1);
+    f.heater.setTunings(10, 0, 0);
+    delay(1000);
+    f.heater.loop();
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, 10.0f, f.heater.getDutyCycle());
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_duplicate_start_cannot_replace_pending_or_running_tune);
+    RUN_TEST(test_gains_during_mode_changes);
     RUN_TEST(test_hot_at_first_power_window);
     RUN_TEST(test_hot_during_power_window);
     RUN_TEST(test_fault_during_power_window);
