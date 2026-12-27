@@ -3,7 +3,7 @@ import os
 import asyncio
 import sys
 import re
-from time import sleep
+from pathlib import Path
 
 from bleak import BleakClient, BleakScanner
 # from bleak.exc import BleakError
@@ -21,59 +21,49 @@ PART = 19000
 MTU = 250
 PROGRESS_PREFIX = 'Upload progress:'
 
-ble_ota_dfu_end = False
+OTA_TIMEOUT = 300
 
 
 async def start_ota(ble_address: str, filename: str):
+    try:
+        await asyncio.wait_for(transfer(ble_address, filename), timeout=OTA_TIMEOUT)
+    except asyncio.TimeoutError as exc:
+        raise RuntimeError("BLE OTA timed out") from exc
+
+
+async def transfer(ble_address, filename):
     device = await BleakScanner.find_device_by_address(ble_address, timeout=20.0)
-    disconnected_event = asyncio.Event()
-    total = 0
-    file_content = None
-    client = None
+    if not device:
+        raise ConnectionError(f"Device {ble_address} not found")
+    file_content = Path(filename).read_bytes()
+    file_parts = (len(file_content) + PART - 1) // PART
+    if not 0 < file_parts <= 65535:
+        raise ValueError("Invalid firmware size")
 
-    def handle_disconnect(_: BleakClient):
-        print("Device disconnected !")
-        disconnected_event.set()
-        sleep(1)
-        # sys.exit(0)
+    requests = asyncio.Queue()
+    result = asyncio.get_running_loop().create_future()
+    mode = None
 
-    async def handle_rx(_: int, data: bytearray):
-        # print(f'\nReceived: {data = }\n')
-        match data[0]:
-            case 0xAA:
-                print("Starting transfer, mode:", data[1])
-                print_progress_bar(0, total, prefix=PROGRESS_PREFIX,
-                                   suffix='Complete', length=50)
+    def handle_disconnect(_):
+        if not result.done():
+            result.set_result("Disconnected before OTA success")
 
-                match data[1]:
-                    case 0:  # Slow mode
-                        # Send first part
-                        await send_part(0, file_content, client)
-                    case 1:  # Fast mode
-                        for index in range(file_parts):
-                            await send_part(index, file_content, client)
-                            print_progress_bar(index + 1, total,
-                                               prefix=PROGRESS_PREFIX,
-                                               suffix='Complete', length=50)
-
-            case 0xF1:  # Send next part and update progress bar
-                next_part_to_send = int.from_bytes(
-                    data[2:3], byteorder='little')
-                # print("Next part:", next_part_to_send, "\n")
-                await send_part(next_part_to_send, file_content, client)
-                print_progress_bar(next_part_to_send + 1, total,
-                                   prefix=PROGRESS_PREFIX,
-                                   suffix='Complete', length=50)
-
-            case 0xF2:  # Install firmware
-                # ins = 'Installing firmware'
-                # print("Installing firmware")
-                pass
-
-            case 0x0F:
-                print("OTA result: ", str(data[1:], 'utf-8'))
-                global ble_ota_dfu_end
-                ble_ota_dfu_end = True
+    def handle_rx(_, data):
+        nonlocal mode
+        if result.done() or not data:
+            return
+        if data[0] == 0xF2:
+            result.set_result(None)
+        elif data[0] == 0x0F:
+            result.set_result("OTA failed: " + data[1:].decode(errors="replace"))
+        elif data[0] == 0xAA and mode is None:
+            if len(data) < 2 or data[1] not in (0, 1):
+                result.set_result("Invalid transfer mode")
+                return
+            mode = data[1]
+            requests.put_nowait(0)
+        elif data[0] == 0xF1 and mode == 0 and len(data) >= 3:
+            requests.put_nowait(int.from_bytes(data[1:3], "big"))
 
     def print_progress_bar(iteration: int, total: int, prefix: str = '', suffix: str = '', decimals: int = 1, length: int = 100, filler: str = '█', print_end: str = "\r"):
         """
@@ -128,52 +118,35 @@ async def start_ota(ble_address: str, filename: str):
         # print(f'{locals()["data"]}')
         await client.write_gatt_char(UART_RX_CHAR_UUID, data, response)
 
-    if not device:
-        print("-----------Failed--------------")
-        print(f"Device with address {ble_address} could not be found.")
-        return
-        #raise BleakError(f"A device with address {ble_address} could not be found.")
-
-    async with BleakClient(device, disconnected_callback=handle_disconnect) as local_client:
-        client = local_client
-
-        # Load file
-        print("Reading from: ", filename)
-        file_content = open(filename, "rb").read()
-        file_parts = -(len(file_content) // -PART)
-        total = file_parts
-        file_length = len(file_content)
-        print(f'File size: {len(file_content)}')
-
-        # Set the UUID of the service you want to connect to and the callback
+    async def upload(client):
         await client.start_notify(UART_TX_CHAR_UUID, handle_rx)
-        await asyncio.sleep(1.0)
+        await send_data(client, b"\xfe" + len(file_content).to_bytes(4, "big"))
+        await send_data(client, b"\xff" + file_parts.to_bytes(2, "big") + MTU.to_bytes(2, "big"))
+        await send_data(client, b"\xfd")
+        for index in range(file_parts):
+            if not index or mode == 0:
+                if await requests.get() != index:
+                    raise RuntimeError("Unexpected OTA part request")
+            if result.done():
+                return
+            await send_part(index, file_content, client)
+            print_progress_bar(index + 1, file_parts, prefix=PROGRESS_PREFIX, suffix='Complete', length=50)
+        await asyncio.shield(result)
 
-        # Send file length
-        await send_data(client, bytearray([0xFE,
-                                           file_length >> 24 & 0xFF,
-                                           file_length >> 16 & 0xFF,
-                                           file_length >> 8 & 0xFF,
-                                           file_length & 0xFF]))
-
-        # Send number of parts and MTU value
-        await send_data(client, bytearray([0xFF,
-                                           file_parts//256,
-                                           file_parts % 256,
-                                           MTU // 256,
-                                           MTU % 256]))
-
-        # Remove previous update and receive transfer mode (start the update)
-        await send_data(client, bytearray([0xFD]))
-
-        # Wait til the update is complete
-        while not ble_ota_dfu_end:
-            await asyncio.sleep(1.0)
-
-        print("Waiting for disconnect... ", end="")
-
-        await disconnected_event.wait()
-        print("-----------Complete--------------")
+    async with BleakClient(device, disconnected_callback=handle_disconnect) as client:
+        # A reboot may interrupt the final write immediately after the success notification.
+        sender = asyncio.create_task(upload(client))
+        try:
+            await asyncio.wait([sender, result], return_when=asyncio.FIRST_COMPLETED)
+            if not result.done():
+                await sender  # propagate write errors
+            error = result.result()
+            if error:
+                raise RuntimeError(error)
+        finally:
+            sender.cancel()
+            await asyncio.gather(sender, return_exceptions=True)
+    print("-----------Complete--------------")
 
 
 def is_valid_address(value: str = None) -> bool:
