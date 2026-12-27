@@ -920,17 +920,18 @@ void WebUIPlugin::handleBLEScaleForget(AsyncWebServerRequest *request) {
 
 void WebUIPlugin::handleBLEScaleInfo(AsyncWebServerRequest *request) {
     JsonDocument doc(&psramAllocator);
-    doc["connected"] = BLEScales.isConnected();
-    doc["name"] = BLEScales.getName();
-    doc["uuid"] = BLEScales.getUUID();
-    doc["rssi"] = BLEScales.getRSSI();
-    doc["saved"] = controller->getSettings().getSavedScale();
-    doc["savedName"] = controller->getSettings().getSavedScaleName();
-    doc["hasBattery"] = BLEScales.hasBatteryLevel();
+    const auto status = BLEScales.getStatus();
+    doc["connected"] = status.connected;
+    doc["name"] = status.name;
+    doc["uuid"] = status.uuid;
+    doc["rssi"] = status.rssi;
+    doc["saved"] = status.saved;
+    doc["savedName"] = status.savedName;
+    doc["hasBattery"] = status.hasBattery;
     // Only surface the numeric when the scale reports one — a 255 sentinel
     // (REMOTE_SCALES_BATTERY_UNKNOWN) would otherwise render as a fake "255%".
-    if (BLEScales.hasBatteryLevel()) {
-        const uint8_t pct = BLEScales.getBatteryLevel();
+    if (status.hasBattery) {
+        const uint8_t pct = status.battery;
         if (pct != REMOTE_SCALES_BATTERY_UNKNOWN) {
             doc["battery"] = pct;
         }

@@ -60,6 +60,8 @@ void BLEScalePlugin::setup(Controller *controller, PluginManager *manager) {
     this->pluginManager = manager;
     this->pluginRegistry = RemoteScalesPluginRegistry::getInstance();
 
+    publishStatus();
+
     // Apply scale plugins with error checking
     AcaiaScalesPlugin::apply();
     BookooScalesPlugin::apply();
@@ -92,13 +94,9 @@ void BLEScalePlugin::setup(Controller *controller, PluginManager *manager) {
         ESP_LOGW("BLEScalePlugin", "Controller disconnected, stopping BLE scan");
         active = false;
     });
-    manager->on("controller:brew:prestart", [this](Event const &) { onProcessStart(); });
-    manager->on("controller:brew:end", [this](Event const &) {
-        if (scale != nullptr && scale->isConnected() && scale->hasTimerControl()) {
-            scale->stopTimer();
-        }
-    });
-    manager->on("controller:grind:start", [this](Event const &) { onProcessStart(); });
+    manager->on("controller:brew:prestart", [this](Event const &) { tare(); });
+    manager->on("controller:brew:end", [this](Event const &) { stopRequested = true; });
+    manager->on("controller:grind:start", [this](Event const &) { tare(); });
     manager->on("controller:mode:change", [this](Event const &event) {
         if (event.getInt("value") != MODE_STANDBY) {
             ESP_LOGI("BLEScalePlugin", "Resuming scanning");
@@ -113,36 +111,61 @@ void BLEScalePlugin::setup(Controller *controller, PluginManager *manager) {
 }
 
 void BLEScalePlugin::loop() {
-    if (forgetRequested.exchange(false) && controller != nullptr) {
+    if (!scanner)
+        return;
+    std::string address;
+    bool clear;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        address.swap(requestedAddress);
+        clear = forgetRequested;
+        forgetRequested = false;
+    }
+    const bool stop = stopRequested.exchange(false);
+    const bool zero = tareRequested.exchange(false);
+    if (active && scale && scale->isConnected()) {
+        if (stop && scale->hasTimerControl())
+            scale->stopTimer();
+        if (zero)
+            onProcessStart();
+    }
+    if (!address.empty()) {
+        if (scale && uuid != address)
+            disconnect();
+        selectScale(address);
+        publishStatus();
+    }
+    if (clear) {
         ESP_LOGI("BLEScalePlugin", "Forgetting saved scale");
         controller->getSettings().setSavedScale("");
         controller->getSettings().setSavedScaleName("");
         doConnect = false;
         disconnect();
+        publishStatus();
         if (active) {
             scan();
         }
     }
-    if (doConnect && scale == nullptr) {
+    if (active && doConnect && scale == nullptr) {
         establishConnection();
     }
     if (!active) {
         if (scale != nullptr) {
             // Entering standby powers the scale off too; a no-op for drivers without shutdown support.
-            if (shutdownPending && scale->isConnected()) {
+            if (shutdownPending.exchange(false) && scale->isConnected()) {
                 scale->shutdown();
                 delay(100);
             }
             disconnect();
         }
-        shutdownPending = false;
         if (scanner->isScanRunning()) {
             scanner->stopAsyncScan();
         }
     }
     const unsigned long now = millis();
     if (scanRequested.exchange(false)) {
-        // No running scan (scale connected, scanner missing) closes the window right away.
+        if (active && !scale)
+            scanner->initializeAsyncScan();
         const bool scanning = scanner != nullptr && scanner->isScanRunning();
         scanWindowOpen = true;
         scanDeadline = now + (scanning ? SCAN_WINDOW_MS : 0);
@@ -153,6 +176,7 @@ void BLEScalePlugin::loop() {
     if (now - lastUpdate > UPDATE_INTERVAL_MS) {
         lastUpdate = now;
         update();
+        publishStatus();
     }
 }
 
@@ -201,7 +225,7 @@ void BLEScalePlugin::update() {
             for (const auto &d : discoveredScales) {
                 if (d.getAddress().toString() == controller->getSettings().getSavedScale().c_str()) {
                     ESP_LOGI("BLEScalePlugin", "Connecting to last known scale");
-                    connect(d.getAddress().toString());
+                    selectScale(d.getAddress().toString());
                     return;
                 }
             }
@@ -233,6 +257,14 @@ void BLEScalePlugin::maintainScan(unsigned long now) {
 }
 
 void BLEScalePlugin::connect(const std::string &uuid) {
+    if (uuid.empty())
+        return;
+    std::lock_guard<std::mutex> lock(mutex);
+    requestedAddress = uuid;
+    forgetRequested = false;
+}
+
+void BLEScalePlugin::selectScale(const std::string &uuid) {
     if (uuid.empty()) {
         ESP_LOGE("BLEScalePlugin", "Cannot connect with empty UUID");
         return;
@@ -250,19 +282,30 @@ void BLEScalePlugin::connect(const std::string &uuid) {
     controller->getSettings().setSavedScale(uuid.data());
 }
 
-void BLEScalePlugin::scan() {
-    scanRequested = true;
-    if (scale != nullptr && scale->isConnected()) {
-        return;
-    }
-    if (scanner == nullptr) {
-        ESP_LOGE("BLEScalePlugin", "Scanner not initialized, cannot start scan");
-        return;
-    }
-    scanner->initializeAsyncScan();
+void BLEScalePlugin::scan() { scanRequested = true; }
+
+void BLEScalePlugin::forget() {
+    std::lock_guard<std::mutex> lock(mutex);
+    requestedAddress.clear();
+    forgetRequested = true;
 }
 
-void BLEScalePlugin::forget() { forgetRequested = true; }
+void BLEScalePlugin::publishStatus() {
+    Status next;
+    next.saved = controller->getSettings().getSavedScale().c_str();
+    next.savedName = controller->getSettings().getSavedScaleName().c_str();
+    if (scale && scale->isConnected()) {
+        next.connected = true;
+        next.name = scale->getDeviceName();
+        next.uuid = scale->getDeviceAddress();
+        next.rssi = scale->getRSSI();
+        next.hasBattery = scale->hasBatteryLevel();
+        if (next.hasBattery)
+            next.battery = scale->getBatteryLevel();
+    }
+    std::lock_guard<std::mutex> lock(mutex);
+    status = std::move(next);
+}
 
 void BLEScalePlugin::emitScanComplete() {
     scanWindowOpen = false;
@@ -286,6 +329,11 @@ void BLEScalePlugin::emitConnectError(const std::string &address, const char *re
 
 void BLEScalePlugin::disconnect() {
     if (scale != nullptr) {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            flowSource = nullptr;
+            status = Status{};
+        }
         // Add small delay to let any pending callbacks complete
         delay(50);
 
@@ -295,6 +343,7 @@ void BLEScalePlugin::disconnect() {
         }
 
         scale = nullptr;
+        publishStatus();
         uuid = "";
         doConnect = false;
         // Reset metadata caches so we re-emit change events when a new scale
@@ -334,7 +383,7 @@ void BLEScalePlugin::pollScaleMetadata() {
     }
 }
 
-void BLEScalePlugin::tare() const { onProcessStart(); }
+void BLEScalePlugin::tare() const { tareRequested = true; }
 
 void BLEScalePlugin::establishConnection() {
     doConnect = false;
@@ -382,16 +431,13 @@ void BLEScalePlugin::establishConnection() {
                 }
             });
 
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                flowSource = scale.get();
+            }
             scale->setWeightUpdatedCallback([](float weight) {
-                // Check if we're in an ISR context
-                if (xPortInIsrContext()) {
-                    // Skip measurement to avoid FreeRTOS deadlocks from interrupt context
-                    return;
-                }
-                // Safe to call directly from task context with null check
-                if (&BLEScales != nullptr) {
+                if (!xPortInIsrContext())
                     BLEScales.onMeasurement(weight);
-                }
             });
 
             bool connectResult = scale->connect();
@@ -407,6 +453,7 @@ void BLEScalePlugin::establishConnection() {
                 if (controller->getSettings().getSavedScaleName() != name) {
                     controller->getSettings().setSavedScaleName(name);
                 }
+                publishStatus();
                 if (pluginManager != nullptr) {
                     Event event;
                     event.id = "scale:connect:success";
@@ -452,17 +499,17 @@ void BLEScalePlugin::onMeasurement(float value) {
         return;
     }
 
-    // Safe to call controller method
-    controller->onVolumetricMeasurement(value, VolumetricMeasurementSource::BLUETOOTH);
-
-    // If the scale driver also provides native flow rate (e.g. Bookoo), emit
-    // it on the same tick so consumers get it at the scale's native cadence
-    // (~10 Hz) without having to poll. Controller.onVolumetricMeasurement
-    // updates lastBluetoothMeasurement timestamps as a side effect; we reuse
-    // a lighter path here since flow is not gating shot state.
-    if (scale != nullptr && scale->hasFlowRate() && pluginManager != nullptr) {
-        pluginManager->trigger("controller:volumetric-measurement:scale-flow:change", "value", scale->getFlowRate());
+    float flow = 0;
+    bool hasFlow;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        hasFlow = flowSource && flowSource->hasFlowRate();
+        if (hasFlow)
+            flow = flowSource->getFlowRate();
     }
+    controller->onVolumetricMeasurement(value, VolumetricMeasurementSource::BLUETOOTH);
+    if (hasFlow && pluginManager)
+        pluginManager->trigger("controller:volumetric-measurement:scale-flow:change", "value", flow);
 }
 
 std::vector<DiscoveredDevice> BLEScalePlugin::getDiscoveredScales() const {
