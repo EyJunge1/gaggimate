@@ -4,9 +4,10 @@
 #include <functional>
 #include <unity.h>
 static uint32_t now;
-static uint32_t millis() { return now; }
-static uint32_t micros() { return now * 1000; }
+unsigned long millis() { return now; }
+unsigned long micros() { return now * 1000; }
 static std::function<void()> fakeDelay;
+void delay(uint32_t) { fakeDelay(); }
 static bool pin, sawHigh;
 #define HIGH 1
 #define LOW 0

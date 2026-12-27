@@ -55,6 +55,7 @@ class Heater {
     void loopPid();
     void loopAutotune(std::unique_lock<std::mutex> &lock, uint32_t cycle);
     void disableOutput();
+    bool checkAutotuneSafety(std::unique_lock<std::mutex> &lock);
     float softPwm(uint32_t windowSize);
     void requestOutput(bool on);
     void writeOutput(bool on);
