@@ -162,6 +162,7 @@ void PressureController::tare() {
     _puckState[2] = false;
     _puckCounter = 0;
     _pumpFlowRate = 0.0f;
+    exportPumpFlowRate = 0.0f;
     // IIR-filtered accumulators: unreset, these carry a shot's end-of-brew
     // depressurization transient into the next shot's puck-conductance-
     // derivative arming signature, suppressing arming — GH #839.
@@ -319,6 +320,7 @@ void PressureController::reset() {
     initSetpointFilter(_filteredPressureSensor);
     _errorIntegral = 0.0f;
     _pumpFlowRate = 0.0f;
+    exportPumpFlowRate = 0.0f;
     _puckSaturationVolume = 0.0f;
     _puckState[0] = false;
     _puckState[1] = false;

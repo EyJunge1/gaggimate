@@ -5,6 +5,7 @@
 #include "PressureSensor.h"
 #include "Pump.h"
 #include <Arduino.h>
+#include <mutex>
 
 class DimmedPump : public Pump {
   public:
@@ -43,12 +44,12 @@ class DimmedPump : public Pump {
     void setMinPower(float minPower);
 
   private:
+    std::mutex _controlMutex;
     uint8_t _ssr_pin;
     uint8_t _sense_pin;
     PSM _psm;
     PressureSensor *_pressureSensor;
     const PressureControlRate _controlRate;
-    PressureController _pressureController;
 
     xTaskHandle taskHandle;
 
@@ -62,7 +63,9 @@ class DimmedPump : public Pump {
     float _lastPressure = 0.0f;
     float _pumpedWater = 0.0f;
     int _valveStatus = 0;
+    PressureController _pressureController;
     int _cps = MAX_FREQ;
+    bool _pressureBlocked = false;
     bool _binaryMode = false;
     float _minPower = 0.0f;
 
