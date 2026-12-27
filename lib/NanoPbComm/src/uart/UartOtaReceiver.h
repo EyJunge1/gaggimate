@@ -31,7 +31,6 @@ class UartOtaReceiver {
     static constexpr uint32_t TASK_STACK = 6144;
     static constexpr UBaseType_t TASK_PRIORITY = 2;
     static constexpr unsigned long IDLE_ABORT_MS = 30000;  // display vanished mid-transfer
-    static constexpr unsigned long REBOOT_DELAY_MS = 1500; // let the END response (and a possible repeat) go out
 
     UartTransport &_transport;
     QueueHandle_t _requests = nullptr;

@@ -16,6 +16,11 @@
 //     value = next expected offset (BEGIN / DATA / END), or the Update error code when status is an error
 namespace gm_uart_ota {
 
+// Repeat END while verification is running so even older receivers (1.5 s reboot) can re-ACK.
+constexpr unsigned long END_RETRY_MS = 750;
+constexpr unsigned long REBOOT_DELAY_MS = 1500;
+static_assert(END_RETRY_MS < REBOOT_DELAY_MS, "END must be retried before reboot");
+
 constexpr size_t CHUNK_SIZE = 1024;
 constexpr size_t MD5_LEN = 16;
 constexpr size_t BEGIN_LEN = 1 + 4 + MD5_LEN;

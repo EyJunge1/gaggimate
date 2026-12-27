@@ -32,7 +32,6 @@ bool BleOtaSender::resolveCharacteristics() {
     }
     _rxChar = rx;
     _txChar = tx;
-    _lastSignal = 0x00;
     return true;
 }
 
@@ -77,23 +76,26 @@ bool BleOtaSender::transfer(uint32_t size, const ReadFn &read, const ProgressFn 
         static_cast<uint8_t>(_currentMtu % 256),
     };
     uint8_t updateStart[] = {0xFD};
-    _lastSignal = 0x00;
-    _fastMode = false;
+    {
+        std::lock_guard<std::mutex> lock(_signalMutex);
+        _head = _count = 0;
+        _rejected = false;
+    }
     if (!sendData(fileLengthBytes, 5) || !sendData(partsAndMTU, 5) || !sendData(updateStart, 1)) {
         ESP_LOGE(LOG_TAG, "Failed to send update instructions, aborting");
         return false;
     }
     ESP_LOGI(LOG_TAG, "Waiting for signal from controller");
-    if (waitForSignal() != 0xAA) {
+    const Signal start = waitForSignal();
+    if (start.code != 0xAA) {
         ESP_LOGE(LOG_TAG, "Controller did not start the transfer, aborting");
         return false;
     }
-    ESP_LOGI(LOG_TAG, "Starting transfer in %s mode", _fastMode ? "fast" : "slow");
+    ESP_LOGI(LOG_TAG, "Starting transfer in %s mode", start.fast ? "fast" : "slow");
 
     const uint32_t startedAt = millis();
     progress(0, size);
     while (_currentPart < _fileParts) {
-        _lastSignal = 0x00;
         ESP_LOGV(LOG_TAG, "Sending part %u / %u", static_cast<unsigned>(_currentPart + 1), static_cast<unsigned>(_fileParts));
         if (!sendPart(size, read)) {
             ESP_LOGE(LOG_TAG, "Transfer aborted at part %u / %u", static_cast<unsigned>(_currentPart + 1),
@@ -102,13 +104,13 @@ bool BleOtaSender::transfer(uint32_t size, const ReadFn &read, const ProgressFn 
         }
         _currentPart++;
         progress(_offset, size);
-        if (_lastSignal == 0x0F) {
+        if (_currentPart < _fileParts && start.fast && nextSignal(true).code != 0) {
             ESP_LOGE(LOG_TAG, "Controller rejected part %u / %u, aborting", static_cast<unsigned>(_currentPart),
                      static_cast<unsigned>(_fileParts));
             return false;
         }
         // Fast mode streams on; the acknowledged 0xFC write already holds us back until the part is flashed.
-        if (_currentPart < _fileParts && !_fastMode && waitForSignal() != 0xF1) {
+        if (_currentPart < _fileParts && !start.fast && waitForSignal().code != 0xF1) {
             ESP_LOGE(LOG_TAG, "Controller did not request part %u / %u, aborting", static_cast<unsigned>(_currentPart + 1),
                      static_cast<unsigned>(_fileParts));
             return false;
@@ -116,7 +118,7 @@ bool BleOtaSender::transfer(uint32_t size, const ReadFn &read, const ProgressFn 
     }
     ESP_LOGI(LOG_TAG, "Sent %u bytes in %u ms", static_cast<unsigned>(size), static_cast<unsigned>(millis() - startedAt));
 
-    const uint8_t signal = waitForSignal();
+    const uint8_t signal = waitForSignal(start.fast).code;
     if (signal == 0xF2 || signal == 0xFF) {
         ESP_LOGI(LOG_TAG, "Controller update finished");
         return true;
@@ -125,21 +127,36 @@ bool BleOtaSender::transfer(uint32_t size, const ReadFn &read, const ProgressFn 
     return false;
 }
 
-uint8_t BleOtaSender::waitForSignal() {
-    const uint32_t start = millis();
-    while (_client->isConnected() && millis() - start < SIGNAL_TIMEOUT_MS) {
-        const uint8_t signal = _lastSignal;
-        if (signal != 0x00) {
-            _lastSignal = 0x00;
+BleOtaSender::Signal BleOtaSender::nextSignal(bool skipProgress) {
+    std::lock_guard<std::mutex> lock(_signalMutex);
+    if (_rejected)
+        return {0x0F, false};
+    while (_count) {
+        const Signal signal = _signals[_head];
+        _head = (_head + 1) % SIGNAL_CAPACITY;
+        --_count;
+        // Fast receivers may still send intermediate part acknowledgements.
+        if (!skipProgress || signal.code != 0xF1)
             return signal;
-        }
+    }
+    return {};
+}
+
+BleOtaSender::Signal BleOtaSender::waitForSignal(bool skipProgress) {
+    const uint32_t start = millis();
+    while (millis() - start < SIGNAL_TIMEOUT_MS) {
+        const Signal signal = nextSignal(skipProgress);
+        if (signal.code)
+            return signal;
+        if (!_client->isConnected())
+            break;
         delay(SIGNAL_POLL_MS);
     }
     if (_client->isConnected())
         ESP_LOGE(LOG_TAG, "No signal from the controller for %u ms", static_cast<unsigned>(SIGNAL_TIMEOUT_MS));
     else
         ESP_LOGE(LOG_TAG, "Controller disconnected");
-    return 0x00;
+    return {};
 }
 
 bool BleOtaSender::sendData(uint8_t *data, uint16_t len, bool response) const {
@@ -208,25 +225,14 @@ void BleOtaSender::onReceive(NimBLERemoteCharacteristic *characteristic, uint8_t
     (void)isNotify;
     if (length == 0)
         return;
-    // Publish the mode before the signal; the calling task reads _fastMode once it sees 0xAA.
-    if (data[0] == 0xAA)
-        _fastMode = length > 1 && data[1] != 0;
-    _lastSignal = data[0];
-    switch (data[0]) {
-    case 0xAA:
-        ESP_LOGI(LOG_TAG, "Starting transfer, controller requests %s mode", _fastMode ? "fast" : "slow");
-        break;
-    case 0xF1:
-        ESP_LOGI(LOG_TAG, "Next part requested");
-        break;
-    case 0xF2:
-        ESP_LOGI(LOG_TAG, "Controller installing firmware");
-        break;
-    case 0x0F:
+    if (data[0] == 0x0F)
         ESP_LOGE(LOG_TAG, "Controller reported an error: %.*s", static_cast<int>(length - 1), data + 1);
-        break;
-    default:
-        ESP_LOGI(LOG_TAG, "Unhandled signal 0x%x", data[0]);
-        break;
+    std::lock_guard<std::mutex> lock(_signalMutex);
+    // Fail closed on overflow or rejection, even if a success notification follows.
+    if (data[0] == 0x0F || _count == SIGNAL_CAPACITY) {
+        _rejected = true;
+        return;
     }
+    _signals[(_head + _count) % SIGNAL_CAPACITY] = {data[0], data[0] == 0xAA && length > 1 && data[1] != 0};
+    ++_count;
 }

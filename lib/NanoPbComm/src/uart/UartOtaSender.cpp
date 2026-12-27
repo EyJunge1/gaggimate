@@ -30,15 +30,21 @@ void UartOtaSender::onData(const uint8_t *data, size_t length) {
 
 bool UartOtaSender::transact(const uint8_t *request, size_t length, unsigned long timeoutMs, Response &out) {
     const uint8_t cmd = request[0];
-    for (uint8_t attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    const bool end = cmd == CMD_END;
+    const unsigned long waitMs = end ? END_RETRY_MS : timeoutMs;
+    const unsigned retries = end ? (timeoutMs + waitMs - 1) / waitMs : MAX_RETRIES;
+    xQueueReset(_responses);
+    for (unsigned attempt = 0; attempt <= retries; attempt++) {
         if (attempt > 0)
-            ESP_LOGW(LOG_TAG, "No response to 0x%02x, retry %u/%u", cmd, attempt, MAX_RETRIES);
-        xQueueReset(_responses); // anything queued belongs to an earlier, already settled request
+            ESP_LOGW(LOG_TAG, "No response to 0x%02x, retry %u/%u", cmd, attempt, retries);
+        // All END retries refer to the same image. Keep late verification replies.
+        if (attempt && !end)
+            xQueueReset(_responses);
         if (!_transport.sendOn(UartTransport::CHANNEL_OTA, request, length)) {
             vTaskDelay(pdMS_TO_TICKS(100));
             continue;
         }
-        const TickType_t deadline = xTaskGetTickCount() + pdMS_TO_TICKS(timeoutMs);
+        const TickType_t deadline = xTaskGetTickCount() + pdMS_TO_TICKS(waitMs);
         for (;;) {
             const TickType_t now = xTaskGetTickCount();
             if (static_cast<int32_t>(deadline - now) <= 0)

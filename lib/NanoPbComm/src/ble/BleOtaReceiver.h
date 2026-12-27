@@ -5,6 +5,7 @@
 
 #include "BleOta.h"
 #include <Arduino.h>
+#include <atomic>
 #include <NimBLEDevice.h>
 #include <esp_ota_ops.h>
 
@@ -27,7 +28,7 @@ class BleOtaReceiver final : public NimBLECharacteristicCallbacks {
 
     NimBLEServer *_server = nullptr;
     NimBLECharacteristic *_txChar = nullptr;
-    volatile bool _updating = false; // written from the NimBLE task, read from the controller loop
+    std::atomic<bool> _updating = false; // written from the NimBLE task, read from the controller loop
 
     uint8_t _partBuffer[PART_BUFFER_SIZE]{};
     uint16_t _parts = 0;
@@ -37,7 +38,7 @@ class BleOtaReceiver final : public NimBLECharacteristicCallbacks {
     uint32_t _expectedSize = 0;
     esp_ota_handle_t _otaHandle = 0;
     const esp_partition_t *_otaPartition = nullptr;
-    volatile bool _finishing = false;
+    std::atomic<bool> _finishing = false;
 
     void onWrite(NimBLECharacteristic *characteristic) override;
     bool beginUpdate();
