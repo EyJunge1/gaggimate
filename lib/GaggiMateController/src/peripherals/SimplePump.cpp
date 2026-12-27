@@ -10,6 +10,7 @@ void SimplePump::setup() {
 }
 
 void SimplePump::loop() {
+    std::lock_guard<std::mutex> lock(mutex);
     if (_setpoint == .0f) {
         digitalWrite(_pin, !_pumpOn);
         relayStatus = false;
@@ -17,7 +18,7 @@ void SimplePump::loop() {
     }
 
     if (_setpoint == 100.0f) {
-        digitalWrite(_pin, _pumpOn);
+        digitalWrite(_pin, stopping ? !_pumpOn : _pumpOn);
         relayStatus = true;
         return;
     }
@@ -35,7 +36,7 @@ void SimplePump::loop() {
         if (msNow > nextSwitchTime) {
             nextSwitchTime = msNow;
             relayStatus = true;
-            digitalWrite(_pin, _pumpOn);
+            digitalWrite(_pin, stopping ? !_pumpOn : _pumpOn);
         }
     } else if (relayStatus && static_cast<unsigned long>(output) < (msNow - windowStartTime)) {
         if (msNow > nextSwitchTime) {
@@ -47,13 +48,19 @@ void SimplePump::loop() {
 }
 
 void SimplePump::setPower(float setpoint) {
+    if (setpoint == 0.0f)
+        ++stopping;
+    std::lock_guard<std::mutex> lock(mutex);
+    if (setpoint != 0.0f && stopping)
+        return;
     _setpoint = setpoint;
     if (_setpoint == .0f) {
         digitalWrite(_pin, !_pumpOn);
         relayStatus = false;
+        --stopping;
     }
     if (_setpoint == 100.0f) {
-        digitalWrite(_pin, _pumpOn);
+        digitalWrite(_pin, stopping ? !_pumpOn : _pumpOn);
         relayStatus = true;
     }
 }

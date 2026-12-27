@@ -19,17 +19,30 @@ class DimmedPump : public Pump {
     void loop() override;
     void setPower(float setpoint) override;
 
-    float getPowerTarget() const override { return _power; }
+    float getPowerTarget() const override {
+        std::lock_guard<std::mutex> lock(mutex);
+        return _power;
+    }
     float getCoffeeVolume();
     float getPumpFlow();
     float getPuckFlow();
     float getPuckResistance();
-    float getPressureTarget() { return _ctrlPressure; }
-    float getFlowTarget() { return _ctrlFlow; }
-    float *getPumpPowerPtr() override { return &_power; } // For external pump control
-    float *getPumpFlowPtr() { return &_currentFlow; }     // For thermal feedforward
-    float getPumpedWater() { return _pumpedWater; }
-    int *getValveStatusPtr() { return &_valveStatus; } // For thermal feedforward valve state
+    float getPressureTarget() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return _ctrlPressure;
+    }
+    float getFlowTarget() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return _ctrlFlow;
+    }
+    float getPumpedWater() {
+        std::lock_guard<std::mutex> lock(mutex);
+        return _pumpedWater;
+    }
+    float getBrewFlow() const {
+        std::lock_guard<std::mutex> lock(mutex);
+        return _valveStatus ? _currentFlow : 0.0f;
+    }
     void tare();
 
     void setFlowTarget(float targetFlow, float pressureLimit);
@@ -76,6 +89,7 @@ class DimmedPump : public Pump {
     static constexpr float MAX_PRESSURE = 15.0f;
     static constexpr float MAX_FREQ = 60.0f;
 
+    void applyPower();
     void updatePower(bool freshPressure, float sampleTime, float elapsed);
     int64_t _lastUpdateUs = 0;
     void onPressureUpdate(float pressure);

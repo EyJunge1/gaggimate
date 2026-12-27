@@ -40,7 +40,7 @@ class Heater {
     void setCoordinator(HeaterCoordinator *coordinator) { this->coordinator = coordinator; }
 
     // Thermal feedforward control
-    void setThermalFeedforward(float *pumpFlowPtr = nullptr, float incomingWaterTemp = 23.0f, int *valveStatusPtr = nullptr);
+    void setThermalFeedforward(std::function<float()> brewFlow, float incomingWaterTemp);
     void setFeedforwardScale(float combinedKff); // Set combined Kff value (output units per watt)
 
   private:
@@ -52,7 +52,7 @@ class Heater {
     void requestOutput(bool on);
     void writeOutput(bool on);
     void plot(float optimumOutput, float outputScale, uint8_t everyNth);
-    float calculateDisturbanceFeedforwardGain();
+    float calculateDisturbanceFeedforwardGain(float currentFlowRate);
     float calculateSafetyScaling(float tempError);
     TemperatureSensor *sensor;
     uint8_t heaterPin;
@@ -80,8 +80,7 @@ class Heater {
     int autotuneHeaterWattage = 0;
 
     // Thermal feedforward variables
-    float *pumpFlowRate = nullptr;
-    int *valveStatus = nullptr;
+    std::function<float()> brewFlow;
     float lastSafetyFactor = 1.0f; // For smooth safety scaling transitions
     float incomingWaterTemp = 23.0f;
     float heaterEfficiency = 0.95f; // 95% efficiency (immersion heater)

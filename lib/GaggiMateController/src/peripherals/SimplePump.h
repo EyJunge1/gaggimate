@@ -12,8 +12,10 @@ class SimplePump : public Pump {
     void setup() override;
     void loop() override;
     void setPower(float setpoint) override;
-    float *getPumpPowerPtr() override { return &_setpoint; } // For external pump control
-    float getPowerTarget() const override { return _setpoint; }
+    float getPowerTarget() const override {
+        std::lock_guard<std::mutex> lock(mutex);
+        return _setpoint;
+    }
 
   private:
     int _pin;

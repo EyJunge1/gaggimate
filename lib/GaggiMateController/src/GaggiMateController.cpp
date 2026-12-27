@@ -193,7 +193,7 @@ void GaggiMateController::setup() {
     }
 
     if (this->gearpumpAddon != nullptr) {
-        this->gearpumpAddon->setup(this->pump->getPumpPowerPtr());
+        this->gearpumpAddon->setup(this->pump.get());
         auto dimmedPump = static_cast<DimmedPump *>(pump.get());
         dimmedPump->setBinaryMode(true);
     }
@@ -211,6 +211,11 @@ void GaggiMateController::setup() {
             else if (channel < SYSTEM_LED_CHANNEL && ledController)
                 ledController->setChannel(channel, brightness);
         });
+    // Set up thermal feedforward for main heater if pressure/dimming capability exists
+    if (heater && _config.capabilites.dimming && _config.capabilites.pressure) {
+        auto dimmedPump = static_cast<DimmedPump *>(pump.get());
+        heater->setThermalFeedforward([dimmedPump]() { return dimmedPump->getBrewFlow(); }, 23.0f);
+    }
     brewTemperature->setup();
     heater->setup();
     valve->setup();
@@ -236,15 +241,6 @@ void GaggiMateController::setup() {
     }
     if (tankLevel != nullptr) {
         tankLevel->setup();
-    }
-    // Set up thermal feedforward for main heater if pressure/dimming capability exists
-    if (heater && _config.capabilites.dimming && _config.capabilites.pressure) {
-        auto dimmedPump = static_cast<DimmedPump *>(pump.get());
-        float *pumpFlowPtr = dimmedPump->getPumpFlowPtr();
-        int *valveStatusPtr = dimmedPump->getValveStatusPtr();
-
-        heater->setThermalFeedforward(pumpFlowPtr, 23.0f, valveStatusPtr);
-        heater->setFeedforwardScale(0.0f);
     }
     // Initialize last ping time
     lastPingTime = millis();
@@ -427,7 +423,7 @@ void GaggiMateController::loop() {
     // Keep zero tracking and idle display quantization out of the measurement
     // path whenever the brew valve or pump can be adding liquid to the cup.
     if (hardwareScale != nullptr) {
-        const float pumpPower = pump != nullptr && pump->getPumpPowerPtr() != nullptr ? *pump->getPumpPowerPtr() : 0.0f;
+        const float pumpPower = pump ? pump->getPowerTarget() : 0.0f;
         const bool scaleActivity = (valve != nullptr && valve->getState()) || pumpPower > 0.01f ||
                                    (_config.capabilites.dualBoiler && aux != nullptr && aux->getState());
         hardwareScale->setBrewingActive(scaleActivity);
@@ -601,7 +597,7 @@ void GaggiMateController::thermalRunawayShutdown() {
 }
 
 void GaggiMateController::sendSensorData() {
-    const float pumpPower = *pump->getPumpPowerPtr();
+    const float pumpPower = pump->getPowerTarget();
     const float heaterPower = heater ? heater->getDutyCycle() : 0.0f;
     float puckFlow = 0.0f;
     float pumpFlow = 0.0f;
