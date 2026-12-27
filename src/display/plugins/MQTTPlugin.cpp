@@ -11,28 +11,20 @@ bool MQTTPlugin::connect(Controller *controller) {
     const Settings &settings = controller->getSettings();
     const String ip = settings.getHomeAssistantIP();
     const int haPort = settings.getHomeAssistantPort();
-    const String clientId = "GaggiMate";
+    String clientId = WiFi.macAddress();
+    clientId.replace(":", "");
+    clientId = "GaggiMate" + clientId;
     const String haUser = settings.getHomeAssistantUser();
     const String haPassword = settings.getHomeAssistantPassword();
 
     client.begin(ip.c_str(), haPort, net);
     client.setKeepAlive(10);
     ESP_LOGI(LOG_TAG.c_str(), "Connecting to %s:%d", ip.c_str(), haPort);
-    for (int i = 0; i < MQTT_CONNECTION_RETRIES; i++) {
-        ESP_LOGD(LOG_TAG.c_str(), "Attempt (%d/%d)", i + 1, MQTT_CONNECTION_RETRIES);
-        if (client.connect(clientId.c_str(), haUser.c_str(), haPassword.c_str())) {
-            ESP_LOGI(LOG_TAG.c_str(), "Successfully connected");
-            return true;
-        }
-        delay(MQTT_CONNECTION_DELAY);
-    }
-    ESP_LOGW(LOG_TAG.c_str(), "Connection failed");
-    return false;
+    client.setTimeout(1500);
+    return client.connect(clientId.c_str(), haUser.c_str(), haPassword.c_str());
 }
 
-void MQTTPlugin::publishDiscovery(Controller *controller) {
-    if (!client.connected())
-        return;
+bool MQTTPlugin::publishDiscovery(Controller *controller) {
     const Settings &settings = controller->getSettings();
     const String haTopic = settings.getHomeAssistantTopic();
     String mac = WiFi.macAddress();
@@ -57,6 +49,11 @@ void MQTTPlugin::publishDiscovery(Controller *controller) {
     origin["sw"] = controller->getSystemInfo().version;
     origin["url"] = "https://gaggimate.eu/";
 
+    // Keep existing HA registry IDs on upgrade. See docs/mqtt-migration.md.
+    String prefix;
+#ifdef GAGGIMATE_MQTT_SCOPED_DISCOVERY
+    prefix = mac + "_";
+#endif
     // Components information
     JsonDocument cmps(&psramAllocator);
     JsonDocument boilerTemperature(&psramAllocator);
@@ -68,7 +65,7 @@ void MQTTPlugin::publishDiscovery(Controller *controller) {
     boilerTemperature["device_class"] = "temperature";
     boilerTemperature["unit_of_measurement"] = "°C";
     boilerTemperature["value_template"] = "{{ value_json.temperature | round(2) }}";
-    boilerTemperature["unique_id"] = "boiler0Tmp";
+    boilerTemperature["unique_id"] = prefix + "boiler0Tmp";
     boilerTemperature["state_topic"] = "gaggimate/" + String(cmac) + "/boilers/0/temperature";
 
     boilerTargetTemperature["name"] = "Boiler Target Temperature";
@@ -76,14 +73,14 @@ void MQTTPlugin::publishDiscovery(Controller *controller) {
     boilerTargetTemperature["device_class"] = "temperature";
     boilerTargetTemperature["unit_of_measurement"] = "°C";
     boilerTargetTemperature["value_template"] = "{{ value_json.temperature | round(2) }}";
-    boilerTargetTemperature["unique_id"] = "boiler0TargetTmp";
+    boilerTargetTemperature["unique_id"] = prefix + "boiler0TargetTmp";
     boilerTargetTemperature["state_topic"] = "gaggimate/" + String(cmac) + "/boilers/0/targetTemperature";
 
     mode["name"] = "Mode";
     mode["p"] = "text";
     mode["device_class"] = "text";
     mode["value_template"] = "{{ value_json.mode_str }}";
-    mode["unique_id"] = "mode";
+    mode["unique_id"] = prefix + "mode";
     mode["state_topic"] = "gaggimate/" + String(cmac) + "/controller/mode";
 
     cmps["boiler"] = boilerTemperature;
@@ -105,12 +102,12 @@ void MQTTPlugin::publishDiscovery(Controller *controller) {
     serializeJson(payload, payloadStr);
 
     ESP_LOGD(LOG_TAG.c_str(), "Publishing discovery %s: %s", publishTopic, payloadStr.c_str());
-    client.publish(publishTopic, payloadStr);
+    return client.publish(publishTopic, payloadStr);
 }
 
-void MQTTPlugin::publish(const std::string &topic, const std::string &message) {
+bool MQTTPlugin::publish(const std::string &topic, const std::string &message) {
     if (!client.connected())
-        return;
+        return false;
     String mac = WiFi.macAddress();
     mac.replace(":", "_");
     const char *cmac = mac.c_str();
@@ -118,69 +115,96 @@ void MQTTPlugin::publish(const std::string &topic, const std::string &message) {
     snprintf(publishTopic, sizeof(publishTopic), "gaggimate/%s/%s", cmac, topic.c_str());
 
     ESP_LOGD(LOG_TAG.c_str(), "Publishing %s: %s", publishTopic, message.c_str());
-    client.publish(publishTopic, message.c_str());
+    return client.publish(publishTopic, message.c_str());
 }
-void MQTTPlugin::publishBrewState(const char *state) {
+bool MQTTPlugin::publishState(bool refresh) {
+    State current;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        current = latest;
+    }
     char json[100];
-    std::time_t now = std::time(nullptr); // Get current timestame
-    snprintf(json, sizeof(json), R"({"state":"%s","timestamp":%ld})", state, now);
-    publish("controller/brew/state", json);
+    if (refresh || current.temperature != sent.temperature) {
+        snprintf(json, sizeof(json), R"({"temperature":%f})", current.temperature);
+        if (!publish("boilers/0/temperature", json))
+            return false;
+    }
+    if (refresh || current.target != sent.target) {
+        snprintf(json, sizeof(json), R"({"temperature":%f})", current.target);
+        if (!publish("boilers/0/targetTemperature", json))
+            return false;
+    }
+    if (refresh || current.mode != sent.mode) {
+        static const char *names[] = {"Standby", "Brew", "Steam", "Water", "Grind"};
+        const char *name = current.mode >= 0 && current.mode < 5 ? names[current.mode] : "Unknown";
+        snprintf(json, sizeof(json), R"({"mode":%d,"mode_str":"%s"})", current.mode, name);
+        if (!publish("controller/mode", json))
+            return false;
+    }
+    if (refresh || current.brewing != sent.brewing) {
+        snprintf(json, sizeof(json), R"({"state":"%s","timestamp":%lld})", current.brewing ? "brewing" : "not brewing",
+                 static_cast<long long>(std::time(nullptr)));
+        if (!publish("controller/brew/state", json))
+            return false;
+    }
+    sent = current;
+    return true;
+}
+
+void MQTTPlugin::tick(Controller *controller) {
+    if (!WiFi.isConnected()) {
+        if (client.connected())
+            client.disconnect();
+        retryMs = 0;
+        return;
+    }
+    if (retryMs && uint32_t(millis() - failedAt) < retryMs)
+        return;
+    const bool refresh = !client.connected();
+    if ((refresh ? connect(controller) && publishDiscovery(controller) : client.loop()) && publishState(refresh)) {
+        retryMs = 0;
+        return;
+    }
+    if (client.connected())
+        client.disconnect();
+    net.stop();
+    failedAt = millis();
+    retryMs = retryMs == 0 ? 1000 : retryMs >= 30000 ? 60000 : retryMs * 2;
+    ESP_LOGW(LOG_TAG.c_str(), "MQTT unavailable; retry in %u ms", unsigned(retryMs));
 }
 
 void MQTTPlugin::setup(Controller *controller, PluginManager *pluginManager) {
-    pluginManager->on("controller:wifi:connect", [this, controller](const Event &) {
-        if (!connect(controller))
-            return;
-        publishDiscovery(controller);
+    this->controller = controller;
+    latest = {controller->getCurrentTemp(), controller->getTargetTemp(), controller->getMode(), controller->isBrewActive()};
+    pluginManager->on("boiler:currentTemperature:change", [this](const Event &event) {
+        std::lock_guard<std::mutex> lock(mutex);
+        latest.temperature = event.getFloat("value");
     });
-
-    pluginManager->on("boiler:currentTemperature:change", [this](Event const &event) {
-        if (!client.connected())
-            return;
-        char json[50];
-        const float temp = event.getFloat("value");
-        if (temp != lastTemperature) {
-            snprintf(json, sizeof(json), R"***({"temperature":%02f})***", temp);
-            publish("boilers/0/temperature", json);
-        }
-        lastTemperature = temp;
+    pluginManager->on("boiler:targetTemperature:change", [this](const Event &event) {
+        std::lock_guard<std::mutex> lock(mutex);
+        latest.target = event.getFloat("value");
     });
-    pluginManager->on("boiler:targetTemperature:change", [this](Event const &event) {
-        if (!client.connected())
-            return;
-        char json[50];
-        const float temp = event.getFloat("value");
-        snprintf(json, sizeof(json), R"***({"temperature":%02f})***", temp);
-        publish("boilers/0/targetTemperature", json);
+    pluginManager->on("controller:mode:change", [this](const Event &event) {
+        std::lock_guard<std::mutex> lock(mutex);
+        latest.mode = event.getInt("value");
     });
-    pluginManager->on("controller:mode:change", [this](Event const &event) {
-        int newMode = event.getInt("value");
-        const char *modeStr;
-        switch (newMode) {
-        case 0:
-            modeStr = "Standby";
-            break;
-        case 1:
-            modeStr = "Brew";
-            break;
-        case 2:
-            modeStr = "Steam";
-            break;
-        case 3:
-            modeStr = "Water";
-            break;
-        case 4:
-            modeStr = "Grind";
-            break;
-        default:
-            modeStr = "Unknown";
-            break; // Fallback in case of unexpected value
-        }
-        char json[100];
-        snprintf(json, sizeof(json), R"({"mode":%d,"mode_str":"%s"})", newMode, modeStr);
-        publish("controller/mode", json);
+    pluginManager->on("controller:brew:start", [this](const Event &event) {
+        std::lock_guard<std::mutex> lock(mutex);
+        latest.brewing = true;
     });
-    pluginManager->on("controller:brew:start", [this](Event const &) { publishBrewState("brewing"); });
-
-    pluginManager->on("controller:brew:end", [this](Event const &) { publishBrewState("not brewing"); });
+    pluginManager->on("controller:brew:end", [this](const Event &event) {
+        std::lock_guard<std::mutex> lock(mutex);
+        latest.brewing = false;
+    });
+    // Plugins live for the firmware lifetime. Only this task may touch MQTT or TCP.
+    if (xTaskCreate(
+            [](void *arg) {
+                auto *self = static_cast<MQTTPlugin *>(arg);
+                for (;;) {
+                    self->tick(self->controller);
+                    vTaskDelay(pdMS_TO_TICKS(100));
+                }
+            },
+            "mqtt", 8192, this, 1, nullptr) != pdPASS)
+        ESP_LOGE(LOG_TAG.c_str(), "Cannot start MQTT task");
 }
