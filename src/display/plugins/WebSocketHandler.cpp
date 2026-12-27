@@ -237,16 +237,6 @@ void WebSocketHandler::dispatchRequest(uint32_t cid, JsonDocument &doc) {
             otaStartHandler(doc);
     } else if (msgType == "req:autotune-start") {
         handleAutotuneStart(cid, doc);
-    } else if (msgType == "req:history:rebuild") {
-        // Handle rebuild asynchronously - send immediate ack, progress comes via events
-        JsonDocument resp(&psramAllocator);
-        resp["tp"] = "res:history:rebuild";
-        if (doc["rid"].is<const char *>()) {
-            resp["rid"] = doc["rid"];
-        }
-        resp["msg"] = "Rebuild started";
-        sendJson(cid, resp);
-        ShotHistory.startAsyncRebuild();
     } else if (msgType.startsWith("req:history")) {
         JsonDocument resp(&psramAllocator);
         ShotHistory.handleRequest(doc, resp);
