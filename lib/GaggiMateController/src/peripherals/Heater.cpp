@@ -136,10 +136,9 @@ void Heater::loopPid() {
 void Heater::loopAutotune() {
     simplePid->setMode(SimplePID::Control::manual);
     autotuner->reset();
-    long microseconds;
-    long loopInterval = (static_cast<long>(TUNER_OUTPUT_SPAN) - 1L) * 1000L;
+    constexpr uint32_t loopIntervalUs = (static_cast<uint32_t>(TUNER_OUTPUT_SPAN) - 1u) * 1000u;
     while (autotuning && !autotuner->isFinished()) {
-        microseconds = micros();
+        const uint32_t cycleStartUs = micros();
         // Re-check sensor every iteration. Heater::loop entry gate sampled
         // once — mid-test fault would leave relay stuck at full power for
         // rest of window. Max31855Thermocouple::read() returns 0 on fault;
@@ -160,8 +159,9 @@ void Heater::loopAutotune() {
             output = TUNER_OUTPUT_SPAN;
         }
         ESP_LOGI(LOG_TAG, "Autotuner Cycle: Temperature=%.2f", temperature);
-        autotuner->update(temperature, millis() / 1000.0f);
-        while (autotuning && micros() - microseconds < loopInterval) {
+        autotuner->updateMillis(temperature, millis());
+        // Never start another PWM window with the pre-timeout demand.
+        while (autotuning && !autotuner->isTimedOut() && static_cast<uint32_t>(micros()) - cycleStartUs < loopIntervalUs) {
             softPwm(TUNER_OUTPUT_SPAN);
             vTaskDelay(1 / portTICK_PERIOD_MS);
         }

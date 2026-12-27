@@ -22,27 +22,19 @@ void SimplePump::loop() {
         return;
     }
 
-    float output = _setpoint / 100.0f * _windowSize;
-
-    // software PWM timer
-    unsigned long msNow = millis();
-    if (msNow - windowStartTime >= static_cast<long>(_windowSize)) {
-        windowStartTime = msNow;
+    const uint32_t onTime = static_cast<uint32_t>(_setpoint / 100.0f * _windowSize);
+    const uint32_t now = millis();
+    if (now - windowStartTime >= static_cast<uint32_t>(_windowSize)) {
+        windowStartTime = now;
     }
 
-    // PWM relay output
-    if (!relayStatus && static_cast<unsigned long>(output) > (msNow - windowStartTime)) {
-        if (msNow > nextSwitchTime) {
-            nextSwitchTime = msNow;
-            relayStatus = true;
-            digitalWrite(_pin, _pumpOn);
-        }
-    } else if (relayStatus && static_cast<unsigned long>(output) < (msNow - windowStartTime)) {
-        if (msNow > nextSwitchTime) {
-            nextSwitchTime = msNow;
-            relayStatus = false;
-            digitalWrite(_pin, !_pumpOn);
-        }
+    const uint32_t elapsed = now - windowStartTime;
+    if (!relayStatus && elapsed < onTime) {
+        relayStatus = true;
+        digitalWrite(_pin, _pumpOn);
+    } else if (relayStatus && elapsed > onTime) {
+        relayStatus = false;
+        digitalWrite(_pin, !_pumpOn);
     }
 }
 

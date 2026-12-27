@@ -1,6 +1,7 @@
 
 #ifndef CONSTANTS_H
 #define CONSTANTS_H
+#include <cstdint>
 
 constexpr int PING_INTERVAL = 2000; // keepalive ping cadence (ms); feeds the controller's connection watchdog
 constexpr int PROGRESS_INTERVAL = 100;
@@ -16,6 +17,10 @@ constexpr int FLUSH_HOLD_MAX_DURATION_S = 60; // safety cap for hold-to-flush (f
 constexpr int FLUSH_DRAIN_DURATION_S = 1;     // valve stays open this long after the flush pump stops
 constexpr double BREW_MAX_VOLUMETRIC = 250.0;
 constexpr int DEFAULT_STANDBY_TIMEOUT_MS = 900000;
+
+constexpr bool standbyTimedOut(uint32_t now, uint32_t lastAction, int timeoutMs) {
+    return timeoutMs > 0 && now - lastAction > static_cast<uint32_t>(timeoutMs);
+}
 constexpr int MIN_TEMP = 0;
 constexpr int MAX_TEMP = 160;
 constexpr int DEFAULT_TEMPERATURE_OFFSET = 0;

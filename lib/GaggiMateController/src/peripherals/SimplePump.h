@@ -21,8 +21,7 @@ class SimplePump : public Pump {
     float _setpoint = 0;
     bool relayStatus = false;
     float _windowSize = 5000.0f;
-    unsigned long windowStartTime = 0;
-    unsigned long nextSwitchTime = 0;
+    uint32_t windowStartTime = 0;
     xTaskHandle taskHandle;
 
     const char *LOG_TAG = "SimplePump";

@@ -42,11 +42,14 @@ void AutoWakeupPlugin::loop() {
     if (switchOffPending) {
         if (controller->getMode() == MODE_STANDBY) {
             switchOffPending = false;
-        } else if (!controller->isActive() && now - controller->getLastActionAt() >= SWITCH_OFF_IDLE_MS) {
-            ESP_LOGI(LOG_TAG.c_str(), "Auto-wakeup off time reached, switching to standby");
-            switchOffPending = false;
-            controller->activateStandby();
-            pluginManager->trigger("autowakeup:deactivated");
+        } else if (!controller->isActive()) {
+            const auto action = controller->getLastActionAt();
+            if (millis() - action >= SWITCH_OFF_IDLE_MS && controller->getLastActionAt() == action) {
+                ESP_LOGI(LOG_TAG.c_str(), "Auto-wakeup off time reached, switching to standby");
+                switchOffPending = false;
+                controller->activateStandby();
+                pluginManager->trigger("autowakeup:deactivated");
+            }
         }
     }
 }

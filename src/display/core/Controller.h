@@ -113,7 +113,7 @@ class Controller {
 
     // Event callback methods
     void updateLastAction();
-    unsigned long getLastActionAt() const { return lastAction; }
+    unsigned long getLastActionAt() const { return lastAction.load(); }
     void raiseTemp();
     void lowerTemp();
     void toggleSteamHeater();
@@ -312,7 +312,7 @@ class Controller {
     unsigned long grindActiveUntil = 0;
     unsigned long lastPing = 0;
     unsigned long lastProgress = 0;
-    unsigned long lastAction = 0;
+    std::atomic<unsigned long> lastAction{0};
     bool loaded = false;
     bool updating = false;
     bool autotuning = false;
