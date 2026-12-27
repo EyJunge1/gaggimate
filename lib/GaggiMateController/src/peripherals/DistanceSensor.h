@@ -26,7 +26,7 @@ class DistanceSensor {
     xTaskHandle taskHandle;
     distance_callback_t _callback;
     int measurements = 0;
-    int currentMillis = 0;
+    float filteredMm = 0.0f;
 
     bool healthy = false;
     uint8_t failures = 0;
