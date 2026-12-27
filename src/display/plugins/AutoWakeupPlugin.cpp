@@ -16,7 +16,7 @@ void AutoWakeupPlugin::setup(Controller *controller, PluginManager *pluginManage
     // Listen for settings changes to log configuration
     pluginManager->on("settings:changed", [this](const Event &event) {
         if (settings->isAutoWakeupEnabled()) {
-            ESP_LOGI(LOG_TAG.c_str(), "Auto-wakeup enabled with %d schedule(s)", settings->getAutoWakeupSchedules().size());
+            ESP_LOGI(LOG_TAG.c_str(), "Auto-wakeup enabled");
         } else {
             ESP_LOGI(LOG_TAG.c_str(), "Auto-wakeup disabled");
         }
@@ -24,14 +24,8 @@ void AutoWakeupPlugin::setup(Controller *controller, PluginManager *pluginManage
 }
 
 void AutoWakeupPlugin::loop() {
-    if (!settings->isAutoWakeupEnabled() || settings->getAutoWakeupSchedules().empty()) {
-        return;
-    }
-
-    unsigned long now = millis();
-
-    // Check every minute
-    if (now - lastAutoWakeupCheck > AUTO_WAKEUP_CHECK_INTERVAL) {
+    const unsigned long now = millis();
+    if (now - lastAutoWakeupCheck >= AUTO_WAKEUP_CHECK_INTERVAL && settings->isAutoWakeupEnabled()) {
         lastAutoWakeupCheck = now;
 
         if (isTimeValid()) {
@@ -55,6 +49,9 @@ void AutoWakeupPlugin::loop() {
 }
 
 void AutoWakeupPlugin::checkAutoWakeup() {
+    const auto schedules = settings->getAutoWakeupSchedules();
+    if (schedules.empty())
+        return;
     String currentTime = getCurrentTimeString();
     int currentDayOfWeek = getCurrentDayOfWeek(); // 1=Monday, 7=Sunday
 
@@ -66,7 +63,7 @@ void AutoWakeupPlugin::checkAutoWakeup() {
 
     // An off time switches the machine off once it was idle for two minutes (see loop)
     if (controller->getMode() != MODE_STANDBY) {
-        for (const AutoWakeupSchedule &schedule : settings->getAutoWakeupSchedules()) {
+        for (const AutoWakeupSchedule &schedule : schedules) {
             if (schedule.offTime == currentTime && schedule.isDayEnabled(currentDayOfWeek))
                 switchOffPending = true;
         }
@@ -74,7 +71,7 @@ void AutoWakeupPlugin::checkAutoWakeup() {
     }
 
     // Check if current time and day matches any of the schedules
-    for (const AutoWakeupSchedule &schedule : settings->getAutoWakeupSchedules()) {
+    for (const AutoWakeupSchedule &schedule : schedules) {
         if (schedule.time == currentTime && schedule.isDayEnabled(currentDayOfWeek)) {
             ESP_LOGI(LOG_TAG.c_str(), "Auto-wakeup schedule matched (time: %s, day: %d), switching to brew mode",
                      schedule.time.c_str(), currentDayOfWeek);
