@@ -1,53 +1,63 @@
 #include "SmartGrindPlugin.h"
-#include <ESPmDNS.h>
 #include <HTTPClient.h>
 #include <WiFi.h>
 #include <display/core/Controller.h>
 #include <display/core/Event.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 
 void SmartGrindPlugin::setup(Controller *controller, PluginManager *pluginManager) {
     this->controller = controller;
+    if (xTaskCreate(
+            [](void *arg) {
+                auto *self = static_cast<SmartGrindPlugin *>(arg);
+                for (;;) {
+                    self->runOnce();
+                    vTaskDelay(pdMS_TO_TICKS(20));
+                }
+            },
+            "grind-relay", 6144, this, 1, nullptr) != pdPASS) {
+        ESP_LOGE("SmartGrind", "Cannot start relay worker");
+        return;
+    }
     pluginManager->on("controller:grind:start", [this](Event const &event) { start(); });
     pluginManager->on("controller:grind:end", [this](Event const &event) { stop(); });
 }
 
 void SmartGrindPlugin::start() {
-    {
-        std::lock_guard<std::mutex> guard(relayMutex);
-        if (!controller->isGrindActive() || controller->getSettings().getSmartGrindMode() != SG_MODE_ON_OFF)
-            return;
-        if (controlRelay(COMMAND_ON))
-            return;
-    }
-    // The request may have reached the relay despite a lost response. End sends OFF outside the lock.
-    controller->deactivateGrind();
+    std::lock_guard<std::recursive_mutex> guard(controller->getProcessLock());
+    if (controller->isGrindActive())
+        commands.start(millis(), controller->getSettings().getSmartGrindMode() == SG_MODE_ON_OFF);
 }
 
 void SmartGrindPlugin::stop() {
-    std::lock_guard<std::mutex> guard(relayMutex);
-    if (controller->isGrindActive())
-        return;
-    Settings &settings = controller->getSettings();
-    if (!controlRelay(COMMAND_OFF) && !controlRelay(COMMAND_OFF))
-        return;
-    if (settings.getSmartGrindMode() == SG_MODE_OFF_ON) {
-        delay(500);
-        controlRelay(COMMAND_ON);
-    }
+    std::lock_guard<std::recursive_mutex> guard(controller->getProcessLock());
+    if (!controller->isGrindActive())
+        commands.stop(millis(), controller->getSettings().getSmartGrindMode() == SG_MODE_OFF_ON);
 }
 
-bool SmartGrindPlugin::controlRelay(String command) {
+void SmartGrindPlugin::runOnce() {
+    const auto cmd = commands.take(millis());
+    if (cmd.action == RelayCommands::Action::Idle)
+        return;
+    const bool on = cmd.action == RelayCommands::Action::On;
     HTTPClient http;
-    Settings &settings = controller->getSettings();
-    String serverPath = "http://" + settings.getSmartGrindIp() + "/cm?cmnd=" + command;
-    http.setConnectTimeout(500);
-    http.setTimeout(500);
-    if (!http.begin(serverPath))
-        return false;
-    int responseCode = http.GET();
-    http.end();
-    if (responseCode != 200) {
-        printf("Failed to switch Relay\n");
+    const String path = "http://" + controller->getSettings().getSmartGrindIp() + "/cm?cmnd=" + (on ? COMMAND_ON : COMMAND_OFF);
+    http.setConnectTimeout(600);
+    http.setTimeout(800);
+    int code = -1;
+    if (http.begin(path)) {
+        if (on && !commands.validOn(cmd, millis())) {
+            http.end();
+            return;
+        }
+        code = http.GET();
+        http.end();
     }
-    return responseCode == 200;
+    const bool abortGrind = on && code != HTTP_CODE_OK && commands.validOn(cmd, millis());
+    commands.complete(cmd, code == HTTP_CODE_OK, millis());
+    if (abortGrind)
+        controller->deactivateGrind();
+    if (code != HTTP_CODE_OK)
+        ESP_LOGE("SmartGrind", "Relay %s failed: %d", on ? "ON" : "OFF", code);
 }

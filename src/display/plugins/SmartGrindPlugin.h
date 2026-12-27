@@ -1,8 +1,8 @@
 #ifndef SMARTGRINDPLUGIN_H
 #define SMARTGRINDPLUGIN_H
 #include "../core/Plugin.h"
+#include "RelayCommands.h"
 #include <Arduino.h>
-#include <mutex>
 
 const String COMMAND_ON = "Power%20On";
 const String COMMAND_OFF = "Power%20off";
@@ -23,8 +23,8 @@ class SmartGrindPlugin : public Plugin {
   private:
     void start();
     void stop();
-    std::mutex relayMutex;
-    bool controlRelay(String command);
+    RelayCommands commands;
+    void runOnce();
 
     Controller *controller = nullptr;
 };
