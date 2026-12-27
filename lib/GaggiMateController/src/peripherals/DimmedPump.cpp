@@ -1,5 +1,7 @@
 #include "DimmedPump.h"
 
+#include <algorithm>
+
 DimmedPump::DimmedPump(uint8_t ssr_pin, uint8_t sense_pin, PressureSensor *pressure_sensor, PressureControlRate controlRate)
     : _ssr_pin(ssr_pin), _sense_pin(sense_pin), _psm(_sense_pin, _ssr_pin, 100, FALLING, 1, 4), _pressureSensor(pressure_sensor),
       _controlRate(controlRate), _pressureController(pressureControlPeriodS(controlRate), &_ctrlPressure, &_ctrlFlow,
@@ -8,6 +10,7 @@ DimmedPump::DimmedPump(uint8_t ssr_pin, uint8_t sense_pin, PressureSensor *press
 }
 
 void DimmedPump::setup() {
+    std::lock_guard<std::mutex> lock(mutex);
     _cps = _psm.cps();
     ESP_LOGI("DimmedPump", "Detected ZC frequency: %dHz", _cps);
     if (_cps > 70) {
@@ -26,6 +29,16 @@ void DimmedPump::loop() {
     const bool fresh = _pressureSensor->consumeAverage();
     if (fresh)
         _currentPressure = _pressureSensor->getAveragedPressure();
+    if (_mode != ControlMode::POWER && !_pressureSensor->hasRecentSample()) {
+        // Bypass both the drive floor and binary relay logic, even with live setpoint commands.
+        _power = _controllerPower = _currentFlow = 0.0f;
+        _psm.set(0);
+        if (!_pressureBlocked)
+            _pressureController.reset();
+        _pressureBlocked = true;
+        return;
+    }
+    _pressureBlocked = false;
     updatePower(fresh, _pressureSensor->getSampleTime(), elapsed);
     _currentFlow = _pressureController.getPumpFlowRate();
 }
@@ -72,6 +85,7 @@ float DimmedPump::getPuckResistance() {
 
 void DimmedPump::tare() {
     std::lock_guard<std::mutex> lock(mutex);
+    _currentFlow = 0.0f;
     _pumpedWater = 0.0f;
     _pressureController.tare();
     _pressureController.reset();

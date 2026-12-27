@@ -5,6 +5,7 @@
 #include "PressureSensor.h"
 #include "Pump.h"
 #include <Arduino.h>
+#include <mutex>
 
 constexpr bool supportsGearpumpAddon(bool dimming, uint8_t address) { return dimming && address == 0x26; }
 
@@ -80,6 +81,7 @@ class DimmedPump : public Pump {
     // The controller reads the sensor input during construction.
     PressureController _pressureController;
     int _cps = MAX_FREQ;
+    bool _pressureBlocked = false;
     bool _binaryMode = false;
     float _minPower = 0.0f;
 

@@ -5,6 +5,7 @@
 #include "PressureTiming.h"
 #include "TwoStateKalmanFilter/TwoStateKalmanFilter.h"
 #include <Arduino.h>
+#include <atomic>
 
 // The telemetry filter consumes one pressure average per control interval.
 constexpr float PRESSURE_KF_MEASUREMENT_NOISE = 0.01f; // R, (0.1 bar)^2 incl. pump ripple
@@ -21,6 +22,9 @@ class PressureSensor {
     void setup();
     void onReading(int reading);
     bool consumeAverage();
+    // Five or more control periods at 50/60 Hz; nominal ADC rate is 500 Hz.
+    static constexpr int64_t MAX_SAMPLE_AGE_US = 100000;
+    bool hasRecentSample() const { return _consumedUs >= 0 && esp_timer_get_time() - _consumedUs < MAX_SAMPLE_AGE_US; }
     float getAveragedPressure() const { return _averagedPressure; }
     float getSampleTime() const { return _sampleTime; }
     float getPressure() const { return _pressure; };
@@ -28,14 +32,16 @@ class PressureSensor {
     void setScale(float pressure_scale);
 
   private:
-    float _pressure = 0.0f;
+    std::atomic<float> _pressure{0.0f};
+    int64_t _lastReadingUs = -1;
+    int64_t _consumedUs = -1;
     float _averagedPressure = 0.0f;
     float _sampleTime;
     int64_t _lastWindowUs = 0;
     float _sum = 0.0f;
     uint32_t _count = 0;
     portMUX_TYPE _mux = portMUX_INITIALIZER_UNLOCKED;
-    float _raw_pressure = 0.0f;
+    std::atomic<float> _raw_pressure{0.0f};
     float _pressure_adc_range;
     float _pressure_scale;
     float _pressure_step;
