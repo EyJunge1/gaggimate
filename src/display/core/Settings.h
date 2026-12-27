@@ -319,8 +319,14 @@ class Settings {
         return selectedProfile.get();
     }
     String getStartupProfile() const { return startupProfile.get(); }
-    std::vector<String> getFavoritedProfiles() const { return favoritedProfiles.get(); }
-    std::vector<String> getProfileOrder() const { return profileOrder.get(); }
+    std::vector<String> getFavoritedProfiles() const {
+        std::lock_guard<std::mutex> guard(saveMutex);
+        return favoritedProfiles.get();
+    }
+    std::vector<String> getProfileOrder() const {
+        std::lock_guard<std::mutex> guard(saveMutex);
+        return profileOrder.get();
+    }
     int getMainBrightness() const { return mainBrightness.get(); }
     int getStandbyBrightness() const { return standbyBrightness.get(); }
     int getStandbyBrightnessTimeout() const { return standbyBrightnessTimeout.get(); }

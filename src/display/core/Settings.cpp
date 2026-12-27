@@ -333,9 +333,13 @@ void Settings::setSelectedProfile(String selected_profile) {
 
 void Settings::setStartupProfile(String startup_profile) { startupProfile.set(startup_profile); }
 
-void Settings::setFavoritedProfiles(const std::vector<String> &favorited_profiles) { favoritedProfiles.set(favorited_profiles); }
+void Settings::setFavoritedProfiles(const std::vector<String> &favorited_profiles) {
+    std::lock_guard<std::mutex> guard(saveMutex);
+    favoritedProfiles.set(favorited_profiles);
+}
 
 void Settings::addFavoritedProfile(String profile) {
+    std::lock_guard<std::mutex> guard(saveMutex);
     favoritedProfiles.update([&](auto &profiles) {
         if (std::find(profiles.begin(), profiles.end(), profile) != profiles.end())
             return false;
@@ -345,6 +349,7 @@ void Settings::addFavoritedProfile(String profile) {
 }
 
 void Settings::removeFavoritedProfile(String profile) {
+    std::lock_guard<std::mutex> guard(saveMutex);
     favoritedProfiles.update([&](auto &profiles) {
         const auto before = profiles.size();
         profiles.erase(std::remove(profiles.begin(), profiles.end(), profile), profiles.end());
@@ -363,6 +368,7 @@ void Settings::setProfileOrder(std::vector<String> profile_order) {
         }
     }
 
+    std::lock_guard<std::mutex> guard(saveMutex);
     profileOrder.set(cleaned);
 }
 

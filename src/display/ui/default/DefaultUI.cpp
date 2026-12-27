@@ -181,7 +181,7 @@ int16_t calculate_angle(int set_temp, int range, int offset) {
     return (percentage * ((double)range)) - range / 2 - offset;
 }
 
-void DefaultUI::reloadProfiles() { profileLoaded = 0; }
+void DefaultUI::reloadProfiles() { profileReloadPending = true; }
 
 DefaultUI::DefaultUI(Controller *controller, Driver *driver, PluginManager *pluginManager)
     : controller(controller), panelDriver(driver), pluginManager(pluginManager) {
@@ -313,7 +313,10 @@ void DefaultUI::init() {
     pluginManager->on("profiles:profile:unfavorite", [this](Event const &event) { reloadProfiles(); });
     pluginManager->on("profiles:profile:save", [this](Event const &event) { reloadProfiles(); });
     pluginManager->on("profiles:image:change", [this](Event const &) {
-        imageGeneration++;
+        {
+            std::lock_guard<std::mutex> guard(imageMutex);
+            invalidateImageRequest();
+        }
         reloadProfiles();
         rerender = true;
     });
@@ -362,8 +365,7 @@ void DefaultUI::loop() {
         rerender = true;
     }
 
-    if (rerender) {
-        rerender = false;
+    if (rerender.exchange(false)) {
         lastRender = now;
         applyTheme();
         if (controller->isErrorState()) {
@@ -430,7 +432,7 @@ void DefaultUI::loop() {
 }
 
 void DefaultUI::loopProfiles() {
-    if (!profileLoaded) {
+    if (profileReloadPending.exchange(false)) {
         // Build into locals and swap under the lock — the UI task reads these concurrently (GM-147).
         const auto favoritedIds = profileManager->getFavoritedProfiles();
         std::vector<String> ids;
@@ -466,33 +468,42 @@ void DefaultUI::loopProfiles() {
             currentProfileIdx = count == 0 ? 0 : std::min(currentProfileIdx, count - 1);
             profilesGeneration++;
         }
-        profileLoaded = 1;
+        rerender = true;
     }
     loadRequestedImage();
 }
 
-// SD reads stay on this task: a slow or failing card must not block rendering or overflow the UI task's stack.
+void DefaultUI::invalidateImageRequest() {
+    ++imageRequest;
+    imageAttempts = 0;
+    free(imagePending);
+    imagePending = nullptr;
+}
+
+// One retry on the next profile-task tick, never on the rendering task.
 void DefaultUI::loadRequestedImage() {
+    constexpr unsigned maxAttempts = 2;
     String wanted;
-    int request;
+    uint32_t request;
     {
         std::lock_guard<std::mutex> guard(imageMutex);
+        if (imageWantedId.isEmpty() || imageAttempts >= maxAttempts)
+            return;
         wanted = imageWantedId;
         request = imageRequest;
+        ++imageAttempts;
     }
-    const int generation = imageGeneration;
-    if (wanted.isEmpty() || (request == imageLoadedRequest && generation == imageLoadedGeneration))
-        return;
     uint8_t *pixels = profileManager->loadProfileImage(wanted);
-    imageLoadedRequest = request;
-    imageLoadedGeneration = generation;
-    if (pixels == nullptr)
+    if (!pixels)
         return;
     {
         std::lock_guard<std::mutex> guard(imageMutex);
-        free(imagePending);
+        if (request != imageRequest) {
+            free(pixels);
+            return;
+        }
         imagePending = pixels;
-        imagePendingId = wanted;
+        imageAttempts = maxAttempts;
     }
     rerender = true;
 }
@@ -530,7 +541,10 @@ void DefaultUI::changeBrewScreenMode(BrewScreenState state) {
 }
 
 void DefaultUI::onProfileSwitch() {
-    currentProfileIdx = 0;
+    {
+        std::lock_guard<std::mutex> guard(profilesMutex);
+        currentProfileIdx = 0;
+    }
     profileDetailsVisible = false;
     changeScreen(SCREEN_ID_NEW_PROFILE_SCREEN);
 }
@@ -545,6 +559,7 @@ void DefaultUI::onNextProfile() {
 }
 
 void DefaultUI::onPreviousProfile() {
+    std::lock_guard<std::mutex> guard(profilesMutex);
     if (currentProfileIdx > 0) {
         currentProfileIdx--;
         profileDetailsVisible = false;
@@ -790,7 +805,6 @@ void DefaultUI::updateState(const Profile *snapshot) {
     uiFlags.grind_volumetric(controller->isVolumetricAvailable() && settings.isVolumetricTarget());
     uiFlags.heating_flash(heatingFlash);
     uiFlags.temperature_stable(controller->getWarnings().isTemperatureStable());
-    uiFlags.has_prev_profile(currentProfileIdx > 0);
     uiFlags.brew_confirm_visible(brewConfirmVisible);
     uiFlags.profile_details_visible(profileDetailsVisible);
     const bool chartMode = settings.getStatusDisplayMode() == STATUS_DISPLAY_CHART && pressureAvailable && isChartShot(snapshot);
@@ -801,10 +815,6 @@ void DefaultUI::updateState(const Profile *snapshot) {
         if (currentScreen == SCREEN_ID_STATUS_SCREEN && currentScreen == targetScreen)
             animateGaugeTicks(!chartMode, chartMode);
         tickChartMode = chartMode;
-    }
-    {
-        std::lock_guard<std::mutex> guard(profilesMutex);
-        uiFlags.has_next_profile(currentProfileIdx + 1 < static_cast<int>(favoritedProfileIds.size()));
     }
 }
 
@@ -908,24 +918,29 @@ void DefaultUI::updateProfileInfo(const Profile *snapshot) {
     }
     const Profile &selected = *snapshot;
     const auto imageLoaded = [this](const String &id) { return imageShown != nullptr && imageShownId == id; };
+    previewImageId = "";
     bool populated = false;
     bool selectedHasImage = false;
     {
         std::lock_guard<std::mutex> guard(profilesMutex);
+        uiFlags.has_prev_profile(currentProfileIdx > 0);
+        uiFlags.has_next_profile(currentProfileIdx + 1 < static_cast<int>(favoritedProfileIds.size()));
         // The profile task always puts the selected profile first.
         selectedHasImage = !favoritedProfileIds.empty() && favoritedProfileIds[0] == selected.id && favoritedHasImage[0];
         if (!favoritedProfiles.empty() && currentProfileIdx >= 0 &&
             currentProfileIdx < static_cast<int>(favoritedProfiles.size())) {
-            populateProfileInfo(previewProfileInfo, favoritedProfiles[currentProfileIdx],
-                                favoritedProfileIds[currentProfileIdx] == selected.id, favoritedHasImage[currentProfileIdx],
-                                imageLoaded(favoritedProfileIds[currentProfileIdx]));
+            const auto &id = favoritedProfileIds[currentProfileIdx];
+            if (favoritedHasImage[currentProfileIdx])
+                previewImageId = id;
+            const bool ready = !previewImageId.isEmpty() && imageLoaded(id);
+            populateProfileInfo(previewProfileInfo, favoritedProfiles[currentProfileIdx], id == selected.id, ready, ready);
             populated = true;
         }
     }
     populateProfileInfo(selectedProfileInfo, selected, true, selectedHasImage, imageLoaded(selected.id));
     selectedProfileInfo.dirty(profileDirty);
     if (!populated) {
-        populateProfileInfo(previewProfileInfo, selected, true, selectedHasImage, imageLoaded(selected.id));
+        populateProfileInfo(previewProfileInfo, selected, true, false, false);
     }
 }
 
@@ -1271,8 +1286,8 @@ void DefaultUI::shotChartDrawCb(lv_event_t *e) {
 void DefaultUI::updateProfilePreview() {
     if (currentScreen != SCREEN_ID_NEW_PROFILE_SCREEN || objects.profile_preview == nullptr)
         return;
+    updatePreviewImage(previewImageId);
     String id;
-    bool hasImage = false;
     bool isPro = false;
     Profile profile;
     {
@@ -1280,7 +1295,6 @@ void DefaultUI::updateProfilePreview() {
         if (currentProfileIdx < 0 || currentProfileIdx >= static_cast<int>(favoritedProfiles.size()))
             return;
         id = favoritedProfileIds[currentProfileIdx];
-        hasImage = favoritedHasImage[currentProfileIdx];
         isPro = favoritedProfiles[currentProfileIdx].type == "pro";
         if (isPro && (id != profileChartId || profilesGeneration != profileChartGeneration)) {
             profile = favoritedProfiles[currentProfileIdx];
@@ -1289,18 +1303,29 @@ void DefaultUI::updateProfilePreview() {
         }
     }
 
+    lv_obj_t *chart = objects.profile_chart;
+    if (!isPro || chart == nullptr)
+        return;
+    if (chart != profileChart) {
+        setupProfileChart(chart);
+        profileChartGeneration = -1; // re-render into the new chart
+    }
+    if (!profile.id.isEmpty())
+        renderProfileChart(profile);
+}
+
+void DefaultUI::updatePreviewImage(const String &wanted) {
     uint8_t *pixels = nullptr;
+    uint32_t request;
     {
         std::lock_guard<std::mutex> guard(imageMutex);
-        const String wanted = hasImage ? id : String();
         if (wanted != imageWantedId) {
             imageWantedId = wanted;
-            imageRequest++;
+            invalidateImageRequest();
         }
-        if (imagePending != nullptr && imagePendingId == imageWantedId) {
-            pixels = imagePending;
-            imagePending = nullptr;
-        }
+        request = imageRequest;
+        pixels = imagePending;
+        imagePending = nullptr;
     }
     if (pixels != nullptr) {
         // Alternate descriptors so LVGL sees a new source; the old pixels are freed once replaced.
@@ -1315,25 +1340,20 @@ void DefaultUI::updateProfilePreview() {
         lv_img_set_src(objects.profile_preview, &dsc);
         free(imageShown);
         imageShown = pixels;
-        imageShownId = id;
-    } else if (imageShown != nullptr && imageShownId != id) {
+        imageShownId = wanted;
+        imageShownRequest = request;
+    } else if (imageShown != nullptr && imageShownRequest != request) {
         lv_img_set_src(objects.profile_preview, nullptr); // don't flash the previous profile's image while loading
         free(imageShown);
         imageShown = nullptr;
         imageShownId = "";
     }
-    // EEZ hides the image widget until its pixels are in place; a sourceless image would draw LVGL's "No data".
-    previewProfileInfo.image_loaded(imageShown != nullptr && imageShownId == id);
-
-    lv_obj_t *chart = objects.profile_chart;
-    if (!isPro || chart == nullptr)
-        return;
-    if (chart != profileChart) {
-        setupProfileChart(chart);
-        profileChartGeneration = -1; // re-render into the new chart
-    }
-    if (!profile.id.isEmpty())
-        renderProfileChart(profile);
+    // A recreated screen has a new widget even when the preview ID hasn't changed.
+    if (imageShown && lv_img_get_src(objects.profile_preview) != &imageDsc[imageDscIndex])
+        lv_img_set_src(objects.profile_preview, &imageDsc[imageDscIndex]);
+    // EEZ hides details based on has_image, not image_loaded. Keep details until pixels are usable.
+    previewProfileInfo.has_image(imageShown != nullptr);
+    previewProfileInfo.image_loaded(imageShown != nullptr);
 }
 
 void DefaultUI::setupProfileChart(lv_obj_t *chart) {
