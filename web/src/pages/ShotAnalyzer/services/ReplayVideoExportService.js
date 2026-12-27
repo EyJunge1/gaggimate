@@ -1,3 +1,4 @@
+import { recordStream } from './recordStream.js';
 import { t } from '@lingui/core/macro';
 import { REPLAY_TARGET_FPS } from '../components/shotChart/constants';
 
@@ -514,77 +515,14 @@ async function recordCanvas(canvas, fps, renderFrames, signal, recorderMimeType)
     throw new TypeError(t`MediaRecorder is not supported in this browser.`);
   }
 
-  const stream = canvas.captureStream(fps);
-  const chunks = [];
-  let recorderError = null;
-  let stopHandler = null;
-  let errorHandler = null;
-  let dataHandler = null;
-
-  const recorder = recorderMimeType
-    ? new MediaRecorderCtor(stream, {
-        mimeType: recorderMimeType,
-        videoBitsPerSecond: 10_000_000,
-      })
-    : new MediaRecorderCtor(stream, {
-        videoBitsPerSecond: 10_000_000,
-      });
-
-  const stopPromise = new Promise((resolve, reject) => {
-    dataHandler = event => {
-      if (event.data && event.data.size > 0) {
-        chunks.push(event.data);
-      }
-    };
-    errorHandler = event => {
-      recorderError = event?.error || new Error(t`Replay recording failed.`);
-      reject(recorderError);
-    };
-    stopHandler = () => {
-      if (recorderError) {
-        reject(recorderError);
-        return;
-      }
-      resolve(
-        new Blob(chunks, {
-          type: recorder.mimeType || recorderMimeType || 'video/webm',
-        }),
-      );
-    };
-
-    recorder.addEventListener('dataavailable', dataHandler);
-    recorder.addEventListener('error', errorHandler);
-    recorder.addEventListener('stop', stopHandler);
-  });
-
-  const cleanup = () => {
-    recorder.removeEventListener('dataavailable', dataHandler);
-    recorder.removeEventListener('error', errorHandler);
-    recorder.removeEventListener('stop', stopHandler);
-    stream.getTracks().forEach(track => track.stop());
-  };
-
-  // The recorder lifecycle is intentionally wrapped here so exportReplayVideo can focus on replay
-  // timing and composition, while this helper owns MediaRecorder event handling and cleanup.
-  const abortHandler = () => {
-    try {
-      if (recorder.state !== 'inactive') recorder.stop();
-    } catch {
-      // Ignore stop races during abort.
-    }
-  };
-
-  signal?.addEventListener('abort', abortHandler, { once: true });
-
-  try {
-    recorder.start();
-    await renderFrames();
-    if (recorder.state !== 'inactive') recorder.stop();
-    return await stopPromise;
-  } finally {
-    signal?.removeEventListener('abort', abortHandler);
-    cleanup();
-  }
+  return recordStream(
+    canvas.captureStream(fps),
+    MediaRecorderCtor,
+    recorderMimeType,
+    renderFrames,
+    signal,
+    () => new Error(t`Replay recording failed.`),
+  );
 }
 
 export async function exportReplayVideo({
@@ -633,7 +571,8 @@ export async function exportReplayVideo({
   const frameDurationMs =
     totalDurationSec > 0 ? (totalDurationSec * 1000) / totalFrames : 1000 / EXPORT_FPS;
 
-  const renderFrames = async () => {
+  const renderFrames = async signal => {
+    throwIfAborted(signal);
     // Use an absolute schedule instead of chaining rAF + timeout delays.
     // That keeps the recorded replay duration aligned with the live replay timing.
     const recordingStartMs = getNowMs();
