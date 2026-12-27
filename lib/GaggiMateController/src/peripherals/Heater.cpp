@@ -198,8 +198,8 @@ void Heater::loopAutotune(std::unique_lock<std::mutex> &lock, uint32_t cycle) {
             break;
         output = autotuner->maxPowerOn ? TUNER_OUTPUT_SPAN : 0.0f;
         while (static_cast<uint32_t>(micros()) - cycleStartUs < loopIntervalUs ||
-                              (autotuner->maxPowerOn && !stepApplied &&
-                               static_cast<uint32_t>(millis()) - sampleMs <= HeaterCoordinator::MAX_HANDOVER_MS)) {
+               (autotuner->maxPowerOn && !stepApplied &&
+                static_cast<uint32_t>(millis()) - sampleMs <= HeaterCoordinator::MAX_HANDOVER_MS)) {
             if (!checkAutotuneSafety(lock))
                 return;
             softPwm(TUNER_OUTPUT_SPAN);

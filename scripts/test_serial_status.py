@@ -32,9 +32,9 @@ struct Device {
     Sample snapshot() { return {}; }
 };
 struct GaggiMateController {
-    struct { struct { bool dualBoiler = true, pressure = false; } capabilites; } _config;
+    struct { struct { bool dualBoiler = true, pressure = false, dimming = false; } capabilites; } _config;
     std::unique_ptr<DimmedPump> pump;
-    int errorState = 0;
+    int errorCode() const { return 0; }
     Device device, *waterSense = &device, *steamTemperature = &device, *brewTemperature = &device,
            *heater = &device, *heater2 = &device, *refill = &device, *aux = &device, *pressureSensor = &device;
     void handleSerialCommand(char);

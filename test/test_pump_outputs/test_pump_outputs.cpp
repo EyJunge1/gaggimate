@@ -10,6 +10,7 @@ static std::function<void()> pauseCycle;
 #include <memory>
 #define PRESSURESENSOR_H
 struct PressureSensor {
+    bool hasRecentSample() const { return true; }
     bool consumeAverage() {
         if (pauseCycle)
             pauseCycle();

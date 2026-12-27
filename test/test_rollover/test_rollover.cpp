@@ -19,12 +19,6 @@ static void vTaskDelay(int) {}
 
 #include "peripherals/SimplePump.cpp"
 
-// Supply the base vtable for native RTTI; all exercised methods are SimplePump overrides.
-void Pump::setup() {}
-void Pump::loop() {}
-void Pump::setPower(float) {}
-float *Pump::getPumpPowerPtr() { return nullptr; }
-
 void setUp() {}
 void tearDown() {}
 

@@ -3,7 +3,6 @@
 #include <thread>
 #include <freertos/task.h>
 #include <unity.h>
-#include <thread>
 
 static uint32_t nowMs;
 static bool relay, everOn;
@@ -176,6 +175,23 @@ static void test_delay_from_granted_power_step() {
     TEST_ASSERT_FLOAT_WITHIN(0.002f, 0.599f, f.kp / (10 * f.ki));
 }
 
+static void test_power_handover_across_clock_wrap() {
+    const uint32_t start = UINT32_MAX - 3100;
+    nowMs = start;
+    Fixture f;
+    Heater steam(&f.sensor, 2, nullptr, nullptr);
+    HeaterCoordinator coordinator(&f.heater, &steam);
+    coordinator.configure(true, 400);
+    coordinator.request(&steam, true);
+    f.heater.autotune(30, 4, 1000);
+    f.heater.loop();
+    TEST_ASSERT_EQUAL_UINT32(3 * 999 + 400, firstHigh - start);
+    TEST_ASSERT_EQUAL(1, f.failures);
+    TEST_ASSERT_FALSE(relay);
+    TEST_ASSERT_GREATER_THAN_UINT32(30000, nowMs - firstHigh);
+    TEST_ASSERT_LESS_THAN_UINT32(31000, nowMs - firstHigh);
+}
+
 static void test_task_skips_missed_periods_after_timeout() {
     Fixture f;
     f.heater.autotune(120, 4, 0);
@@ -188,6 +204,7 @@ static void test_task_skips_missed_periods_after_timeout() {
 static void test_normal_task_keeps_cadence_across_wrap() {
     Fixture f;
     nowMs = UINT32_MAX - 1;
+    f.heater.setSetpoint(40);
     f.sensor.readCost = 3;
     f.runTaskOnce();
     TEST_ASSERT_EQUAL_UINT32(8, nextWake);
@@ -265,6 +282,7 @@ int main() {
     RUN_TEST(test_flat_response_preserves_local_pid);
     RUN_TEST(test_valid_ramp_without_wattage);
     RUN_TEST(test_delay_from_granted_power_step);
+    RUN_TEST(test_power_handover_across_clock_wrap);
     RUN_TEST(test_task_skips_missed_periods_after_timeout);
     RUN_TEST(test_normal_task_keeps_cadence_across_wrap);
     return UNITY_END();

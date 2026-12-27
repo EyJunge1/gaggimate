@@ -18,7 +18,6 @@ using portMUX_TYPE = std::mutex;
 #define portEXIT_CRITICAL(m) (m)->unlock()
 #define ESP_LOGI(...)
 #define ESP_LOGV(...)
-#define FALLING 0
 #define xTaskCreate(...)
 #define xTaskGetTickCount() 0
 #define xTaskDelayUntil(...)
@@ -27,10 +26,6 @@ using portMUX_TYPE = std::mutex;
 #include <TwoStateKalmanFilter/TwoStateKalmanFilter.cpp>
 #include <peripherals/DimmedPump.cpp>
 #include <peripherals/PressureSensor.cpp>
-void Pump::setup() {}
-void Pump::loop() {}
-void Pump::setPower(float) {}
-float *Pump::getPumpPowerPtr() { return nullptr; }
 void setUp() { now = 1; }
 void tearDown() {}
 constexpr auto rate = PressureControlRate::Hz50;
@@ -41,31 +36,31 @@ void test_freeze() {
     pump.setBinaryMode(true);
     pump.setPressureTarget(9, 0);
     pump.loop();
-    TEST_ASSERT_EQUAL(0, PSM::output);
+    TEST_ASSERT_EQUAL(0, PSM::power);
     sensor.onReading(100);
     pump.loop();
-    TEST_ASSERT_EQUAL(100, PSM::output);
+    TEST_ASSERT_EQUAL(100, PSM::power);
     for (int i = 1; i <= 5; i++) {
         now += 20000;
         pump.setPressureTarget(9, 0);
         pump.loop();
-        TEST_ASSERT_EQUAL(i < 5 ? 100 : 0, PSM::output);
+        TEST_ASSERT_EQUAL(i < 5 ? 100 : 0, PSM::power);
     }
     pump.setFlowTarget(4, 9);
     pump.loop();
-    TEST_ASSERT_EQUAL(0, PSM::output);
-    TEST_ASSERT_EQUAL_FLOAT(0, *pump.getPumpPowerPtr());
+    TEST_ASSERT_EQUAL(0, PSM::power);
+    TEST_ASSERT_EQUAL_FLOAT(0, pump.getPowerTarget());
     sensor.onReading(100);
     now += 120000;
     pump.loop();
-    TEST_ASSERT_EQUAL(0, PSM::output);
+    TEST_ASSERT_EQUAL(0, PSM::power);
     sensor.onReading(100);
     pump.loop();
-    TEST_ASSERT_EQUAL(100, PSM::output);
+    TEST_ASSERT_EQUAL(100, PSM::power);
     pump.setPower(40);
     now += 120000;
     pump.loop();
-    TEST_ASSERT_EQUAL_FLOAT(40, *pump.getPumpPowerPtr());
+    TEST_ASSERT_EQUAL_FLOAT(40, pump.getPowerTarget());
 }
 void test_scale_change() {
     PressureSensor sensor(nullptr, rate, 16, 0, 4);
