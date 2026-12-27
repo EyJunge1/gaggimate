@@ -38,6 +38,8 @@ class Autotune {
     void setEpsilon(float eps);
     void setRequiredConfirmations(unsigned int confirmations);
     void setTimeOut(float timeOut);
+    // Called once after priming, before the next sample, to account for SSR handover.
+    void delayPowerStep(unsigned long delayMs) { startPowerOnTime += delayMs / 1000.0f; }
     bool maxPowerOn = false; // Heater drives full power when true
 
     float getSystemDelay() const { return system_pure_delay; }

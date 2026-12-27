@@ -190,29 +190,42 @@ bool Heater::checkAutotuneSafety(std::unique_lock<std::mutex> &lock) {
 
 void Heater::loopAutotune(std::unique_lock<std::mutex> &lock, uint32_t cycle) {
     simplePid->setMode(SimplePID::Control::manual);
+    bool stepApplied = false;
     long microseconds;
     long loopInterval = (static_cast<long>(TUNER_OUTPUT_SPAN) - 1L) * 1000L;
     while (tuneState == TuneState::Running && !autotuner->isFinished()) {
         microseconds = micros();
         if (!checkAutotuneSafety(lock))
             return;
-        output = autotuner->maxPowerOn ? TUNER_OUTPUT_SPAN : 0.0f;
         ESP_LOGI(LOG_TAG, "Autotuner Cycle: Temperature=%.2f", temperature);
-        autotuner->update(temperature, millis() / 1000.0f);
-        while (tuneState == TuneState::Running && micros() - microseconds < loopInterval) {
+        const uint32_t sampleMs = millis();
+        autotuner->update(temperature, sampleMs / 1000.0f);
+        if (autotuner->isFinished())
+            break;
+        output = autotuner->maxPowerOn ? TUNER_OUTPUT_SPAN : 0.0f;
+        while (tuneState == TuneState::Running && (micros() - microseconds < loopInterval ||
+                              (autotuner->maxPowerOn && !stepApplied &&
+                               static_cast<uint32_t>(millis()) - sampleMs <= HeaterCoordinator::MAX_HANDOVER_MS))) {
             if (!checkAutotuneSafety(lock))
                 return;
             softPwm(TUNER_OUTPUT_SPAN);
+            if (!stepApplied && autotuner->maxPowerOn && relayOn) {
+                autotuner->delayPowerStep(static_cast<uint32_t>(millis()) - sampleMs);
+                stepApplied = true;
+            }
             lock.unlock();
             vTaskDelay(1);
             lock.lock();
             if (generation != cycle)
                 return;
         }
+        // Do not identify a response to a step the coordinator never granted.
+        if (autotuner->maxPowerOn && !stepApplied)
+            break;
     }
     disableOutput();
     tuneState = TuneState::Idle;
-    if (autotuner->isTimedOut()) {
+    if (!stepApplied || autotuner->isTimedOut()) {
         // Reaction/inflection never detected in window. Keep NVS PID — never
         // call pid_callback with zeros (#672 crash). Use dedicated
         // autotune-fail callback (→ ERROR_CODE_AUTOTUNE_TIMEOUT) so display
@@ -282,7 +295,10 @@ void Heater::requestOutput(bool on) {
         writeOutput(on);
 }
 
-void Heater::writeOutput(bool on) { digitalWrite(heaterPin, on ? HIGH : LOW); }
+void Heater::writeOutput(bool on) {
+    digitalWrite(heaterPin, on ? HIGH : LOW);
+    relayOn = on;
+}
 
 void Heater::plot(float optimumOutput, float outputScale, uint8_t everyNth) {
     if (plotCount >= everyNth) {
