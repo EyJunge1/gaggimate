@@ -42,9 +42,8 @@ jobs:
           mkdir -p upload/display
           mkdir -p upload/headless
           mkdir -p upload/controller
-          git tag -d nightly
-          git tag -d db
           git describe --tags --dirty --match "v*" > out/version.txt
+          echo "GM_RELEASE_VERSION=$(cat out/version.txt)" >> "$GITHUB_ENV"
       - name: Build Web
         run: ./scripts/build_webui.sh
       - name: Package app web bundle
@@ -65,6 +64,7 @@ jobs:
           UPDATE_SERVER_API_KEY: ${{ secrets.UPDATE_SERVER_API_KEY }}
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
         with:
+          version: ${{ env.GM_RELEASE_VERSION }}
           channel: 'stable'
           target: 'controller'
           firmware_dir: 'upload/controller'
@@ -90,6 +90,7 @@ jobs:
           UPDATE_SERVER_API_KEY: ${{ secrets.UPDATE_SERVER_API_KEY }}
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
         with:
+          version: ${{ env.GM_RELEASE_VERSION }}
           channel: 'stable'
           target: 'display'
           firmware_dir: 'upload/display'
@@ -109,6 +110,7 @@ jobs:
           UPDATE_SERVER_API_KEY: ${{ secrets.UPDATE_SERVER_API_KEY }}
           RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
         with:
+          version: ${{ env.GM_RELEASE_VERSION }}
           channel: 'stable'
           target: 'headless'
           firmware_dir: 'upload/headless'

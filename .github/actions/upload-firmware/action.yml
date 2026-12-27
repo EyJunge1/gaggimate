@@ -14,9 +14,8 @@ inputs:
       - nightly
   version:
     description: Release version (e.g. 1.2.3)
-    required: false
+    required: true
     type: string
-    default: ''
   target:
     description: Firmware target
     required: true
@@ -50,10 +49,7 @@ runs:
       run: |
         set -euo pipefail
 
-        version="$VERSION"
-        if [[ -z "$version" ]]; then
-          version=$(git describe --tags --dirty)
-        fi
+        version="${VERSION:?Missing release version}"
 
         # Every file that belongs to this target, in upload order.
         FILES=()
