@@ -1,6 +1,5 @@
 #include "GaggiMateController.h"
 #include "MachineHardwareSettings.h"
-#include "PingWatchdog.h"
 #include "utilities.h"
 #include <Arduino.h>
 #include <ExtensionIOXL9555.hpp>
@@ -182,7 +181,10 @@ void GaggiMateController::setup() {
     // A display plugged onto the board talks over the ext header: ext4 = our RX, ext5 = our TX.
     _comms.enableUart(_config.ext4Pin, _config.ext5Pin);
     // Flash writes stall the control loops, so a UART update starts from all outputs off.
-    _comms.onUpdateStart([this]() { stopOutputs(); });
+    _comms.onUpdateStart([this]() {
+        std::lock_guard<std::mutex> lock(outputs.mutex);
+        stopOutputs();
+    });
     // Steam switch held at power-on opens the BLE pairing window; read it here since steamBtn->setup() runs later.
     _comms.init("GPBLS", _config.name.c_str(), _version, capabilities, isBondingSwitchOn());
 
@@ -248,7 +250,10 @@ void GaggiMateController::setup() {
         heater->setFeedforwardScale(0.0f);
     }
     // Initialize last ping time
-    lastPingTime = millis();
+    {
+        std::lock_guard<std::mutex> lock(outputs.mutex);
+        outputs.connected(millis());
+    }
 
     // Output control is split into per-component, device-numbered messages. Each
     // arrives independently (or batched together in one frame for an atomic
@@ -260,8 +265,9 @@ void GaggiMateController::setup() {
         if (_config.capabilites.dualBoiler && !hardwareSessionReady)
             return;
         Heater *target = index == 0 ? this->heater.get() : this->heater2.get();
-        handlePing();
-        if (errorState != ERROR_CODE_NONE || _comms.isUartUpdating()) {
+        std::lock_guard<std::mutex> lock(outputs.mutex);
+        outputs.ping(millis());
+        if (!outputs.allowed() || _comms.isUartUpdating()) {
             return;
         }
         if (mode == BoilerControlMode::Temperature) {
@@ -281,8 +287,9 @@ void GaggiMateController::setup() {
             ESP_LOGW(LOG_TAG, "Ignoring pump control for unsupported index %u", index);
             return;
         }
-        handlePing();
-        if (errorState != ERROR_CODE_NONE || _comms.isUartUpdating()) {
+        std::lock_guard<std::mutex> lock(outputs.mutex);
+        outputs.ping(millis());
+        if (!outputs.allowed() || _comms.isUartUpdating()) {
             return;
         }
         if (mode == PumpControlMode::Power) {
@@ -302,8 +309,9 @@ void GaggiMateController::setup() {
     // Binary outputs: index 0 = brew valve, index 1 = alt relay,
     // index 2 = steam refill, index 3 = steam-pressure hot-water valve.
     _comms.onRelayControl([this](uint8_t index, bool open) {
-        handlePing();
-        if (errorState != ERROR_CODE_NONE || _comms.isUartUpdating()) {
+        std::lock_guard<std::mutex> lock(outputs.mutex);
+        outputs.ping(millis());
+        if (!outputs.allowed() || _comms.isUartUpdating()) {
             return;
         }
         if (_config.capabilites.dualBoiler) {
@@ -328,10 +336,7 @@ void GaggiMateController::setup() {
             ESP_LOGW(LOG_TAG, "Ignoring relay control for unsupported index %u", index);
             return;
         }
-        this->valve->set(open);
-        if (_config.capabilites.dimming) {
-            static_cast<DimmedPump *>(pump.get())->setValveState(open);
-        }
+        setValve(open);
     });
     _comms.onMachineHardware(
         [this](const gm::MachineHardwareSettings &settings) { xQueueOverwrite(hardwareRequests, &settings); });
@@ -372,15 +377,19 @@ void GaggiMateController::setup() {
     // discovering services. errorState is left alone so a timed-out session only recovers on a real ping.
     _comms.onConnectionChange([this](bool connected) {
         if (connected) {
-            lastPingTime = millis();
+            {
+                std::lock_guard<std::mutex> lock(outputs.mutex);
+                outputs.connected(millis());
+            }
             controllerErrorPending = true;
         }
     });
     _comms.onAutotune([this](uint32_t testTimeSec, uint32_t windowSize, uint32_t heaterWattage) {
         if (_config.capabilites.dualBoiler && !hardwareSessionReady)
             return;
-        handlePing();
-        if (errorState != ERROR_CODE_NONE || _comms.isUartUpdating()) { // don't re-engage the heater while faulted
+        std::lock_guard<std::mutex> lock(outputs.mutex);
+        outputs.ping(millis());
+        if (!outputs.allowed() || _comms.isUartUpdating()) { // don't re-engage the heater while faulted
             return;
         }
         this->heater->autotune(static_cast<int>(testTimeSec), static_cast<int>(windowSize), static_cast<int>(heaterWattage));
@@ -422,9 +431,7 @@ void GaggiMateController::loop() {
     // Report a pre-existing fault after the encrypted comms session is established.
     // NONE also clears the display's old fault after a successful controller restart.
     if (_comms.isConnected() && controllerErrorPending.exchange(false))
-        _comms.sendError(errorState);
-    // Read the ping first: a newer dispatch timestamp than 'now' would look a full wrap old.
-    const uint32_t lastPing = lastPingTime.load();
+        _comms.sendError(errorCode());
     unsigned long now = millis();
 
     // Keep zero tracking and idle display quantization out of the measurement
@@ -436,9 +443,7 @@ void GaggiMateController::loop() {
         hardwareScale->setBrewingActive(scaleActivity);
     }
 
-    if (pingTimedOut(now, lastPing) && lastPingTime.load() == lastPing) {
-        handlePingTimeout();
-    }
+    handlePingTimeout();
     if (_config.capabilites.dualBoiler)
         updateDualBoilerOutputs(now);
     if (!_config.capabilites.dualBoiler || lastSensorSend == 0 || now - lastSensorSend >= 250) {
@@ -452,8 +457,8 @@ void GaggiMateController::loop() {
     if (tankLevel != nullptr && now - lastTankLevelSend >= TANK_LEVEL_SEND_INTERVAL_MS) {
         sendTankLevel();
     }
-    if (errorState != ERROR_CODE_NONE && errorState != ERROR_CODE_TIMEOUT) {
-        ESP_LOGW("GaggiMateController", "Error state: %d", errorState);
+    if (errorCode() == ERROR_CODE_RUNAWAY) {
+        ESP_LOGW("GaggiMateController", "Error state: %d", errorCode());
     }
     delay(_config.capabilites.dualBoiler ? 50 : 250);
     if (Serial.available()) {
@@ -500,7 +505,8 @@ void GaggiMateController::detectBoard() {
 }
 
 void GaggiMateController::updateDualBoilerOutputs(unsigned long now) {
-    const bool safe = errorState == ERROR_CODE_NONE && hardwareSessionReady;
+    std::lock_guard<std::mutex> lock(outputs.mutex);
+    const bool safe = outputs.allowed() && hardwareSessionReady;
     const float target = safe && (!machineHardware.steam_level_enabled || (steamLevelKnown && !steamLevelLow))
                              ? steamRequestedSetpoint.load()
                              : 0.0f;
@@ -534,21 +540,28 @@ void GaggiMateController::detectAddon() {
     }
 }
 
-void GaggiMateController::handlePing() {
-    if (errorState == ERROR_CODE_TIMEOUT) {
-        errorState = ERROR_CODE_NONE;
-    }
-    lastPingTime = millis();
-    ESP_LOGV(LOG_TAG, "Ping received, system is alive");
+int GaggiMateController::errorCode() {
+    std::lock_guard<std::mutex> lock(outputs.mutex);
+    if (outputs.runaway())
+        return ERROR_CODE_RUNAWAY;
+    return outputs.allowed() ? ERROR_CODE_NONE : ERROR_CODE_TIMEOUT;
 }
 
-void GaggiMateController::clearRetainedOutputDemands() { steamRequestedSetpoint = 0.0f; }
+void GaggiMateController::handlePing() {
+    std::lock_guard<std::mutex> lock(outputs.mutex);
+    outputs.ping(millis());
+}
+
+void GaggiMateController::setValve(bool open) {
+    auto *model = _config.capabilites.dimming ? static_cast<DimmedPump *>(pump.get()) : nullptr;
+    setBrewValve(*valve, model, open);
+}
 
 void GaggiMateController::stopOutputs() {
-    clearRetainedOutputDemands();
+    steamRequestedSetpoint = 0.0f;
     this->heater->stop();
     this->pump->setPower(0);
-    this->valve->set(false);
+    setValve(false);
     if (_config.capabilites.dualBoiler) {
         this->heater2->stop();
         this->refill->set(false);
@@ -561,45 +574,26 @@ void GaggiMateController::stopOutputs() {
 }
 
 void GaggiMateController::handlePingTimeout() {
-    // Turn off the heater and pump as a safety measure
-    stopOutputs();
-    // A communication timeout must not turn a latched thermal fault into a recoverable error.
-    if (errorState != ERROR_CODE_NONE && errorState != ERROR_CODE_TIMEOUT)
-        return;
-    // On the healthy->timeout transition, drop the BLE link. An in-band error
-    // notify can be silently swallowed on a wedged GATT (the failure mode this
-    // is here to recover from), but LL_TERMINATE_IND propagates reliably at
-    // the link layer. The display's existing disconnect path then rebuilds
-    // the link and re-sends control state. loop() re-enters every 250 ms while
-    // timed out -- guard so we don't repeatedly bounce the connection or spam
-    // the log.
-    if (errorState != ERROR_CODE_TIMEOUT) {
-        ESP_LOGE(LOG_TAG, "Ping timeout detected. Turning off heater and pump for safety.");
-        if (!_comms.isUpdating())
-            _comms.disconnect();
+    {
+        std::lock_guard<std::mutex> lock(outputs.mutex);
+        if (!outputs.expire(millis()))
+            return;
+        stopOutputs();
     }
-    errorState = ERROR_CODE_TIMEOUT;
+    // Force link-layer recovery even when the wedged GATT drops notifications.
+    ESP_LOGE(LOG_TAG, "Ping timeout detected. Turning off heater and pump for safety.");
+    if (!_comms.isUpdating())
+        _comms.disconnect();
 }
 
 void GaggiMateController::thermalRunawayShutdown() {
-    if (errorState == ERROR_CODE_RUNAWAY)
-        return;
-    clearRetainedOutputDemands();
-    ESP_LOGE(LOG_TAG, "Thermal runaway detected! Turning off heater and pump!\n");
-    // Turn off the heater and pump immediately
-    this->heater->stop();
-    this->pump->setPower(0);
-    this->valve->set(false);
-    if (_config.capabilites.dualBoiler) {
-        this->heater2->stop();
-        this->refill->set(false);
-        this->aux->set(false);
-        if (baristaLight)
-            baristaLight->stop();
-    } else {
-        this->alt->set(false);
+    {
+        std::lock_guard<std::mutex> lock(outputs.mutex);
+        if (!outputs.trip())
+            return;
+        stopOutputs();
     }
-    errorState = ERROR_CODE_RUNAWAY;
+    ESP_LOGE(LOG_TAG, "Thermal runaway detected! Turning off heater and pump!");
     _comms.sendError(ERROR_CODE_RUNAWAY);
 }
 
@@ -676,6 +670,7 @@ void GaggiMateController::storeMachineHardware(const gm::MachineHardwareSettings
     }
     const bool changed = machineHardwareHash(settings) != machineHardwareHash(machineHardware);
     if (changed) {
+        std::lock_guard<std::mutex> lock(outputs.mutex);
         hardwareConfigurationAccepted = false;
         hardwareSessionReady = false;
         heater->setSetpoint(0);
@@ -727,7 +722,7 @@ void GaggiMateController::handleSerialCommand(char c) {
         ESP_LOGI("Controller", "╠════════════════╝");
         ESP_LOGI("Controller", "║");
         ESP_LOGI("Controller", "╠═ Error codes");
-        ESP_LOGI("Controller", "║  ├─ Controller Error: %d", errorState);
+        ESP_LOGI("Controller", "║  ├─ Controller Error: %d", errorCode());
         ESP_LOGI("Controller", "║  └─ Thermocouple Error: %d", brew.error);
         ESP_LOGI("Controller", "║");
         ESP_LOGI("Controller", "╠═ Readings");

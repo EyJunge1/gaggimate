@@ -1,6 +1,7 @@
 #ifndef GAGGIMATECONTROLLER_H
 #define GAGGIMATECONTROLLER_H
 #include "ControllerConfig.h"
+#include "OutputInterlock.h"
 #include "GaggiMateServer.h"
 #include <array>
 #include <atomic>
@@ -36,7 +37,8 @@ class GaggiMateController {
     void registerBoardConfig(ControllerConfig config);
 
   private:
-    void clearRetainedOutputDemands();
+    int errorCode();
+    void setValve(bool open);
     void detectBoard();
     void detectAddon();
     void loadMachineHardware();
@@ -102,10 +104,9 @@ class GaggiMateController {
     std::vector<ControllerConfig> configs;
 
     String _version;
-    std::atomic<uint32_t> lastPingTime{0};
+    OutputInterlock outputs;
     unsigned long lastLedHealthCheck = 0;
     unsigned long lastTankLevelSend = 0;
-    size_t errorState = ERROR_CODE_NONE;
 
     const char *LOG_TAG = "GaggiMateController";
 };
