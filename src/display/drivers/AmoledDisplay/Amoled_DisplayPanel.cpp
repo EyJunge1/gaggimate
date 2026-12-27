@@ -146,19 +146,25 @@ void Amoled_DisplayPanel::sleep() {
 void Amoled_DisplayPanel::wakeup() {}
 
 uint8_t Amoled_DisplayPanel::getPoint(int16_t *x_array, int16_t *y_array, uint8_t get_point) {
-    if (touchType == TOUCH_CST92XX) {
-        return _touchDrv->getPoint(x_array, y_array, _touchDrv->getSupportTouchPoint());
-    }
-
-    if (!_touchDrv || !_touchDrv->isPressed()) {
+    const bool cst = touchType == TOUCH_CST92XX;
+    if (!_touchDrv || !x_array || !y_array || !get_point || (!cst && !_touchDrv->isPressed()))
         return 0;
-    }
 
-    uint8_t points = _touchDrv->getPoint(x_array, y_array, get_point);
-
+    // SensorLib 0.2.3 ignores capacity on CST92xx; FT6X36 calls updateXY with the entire
+    // four-bit count even for malformed packets. Both controllers support two contacts.
+    int16_t xs[16] = {}, ys[16] = {};
+    const uint8_t reported = _touchDrv->getPoint(xs, ys, 2);
+    if (reported > 2)
+        return 0;
+    const uint8_t points = std::min(reported, get_point);
     for (uint8_t i = 0; i < points; i++) {
-        int16_t rawX = x_array[i] + hwConfig.lcd_gram_offset_x;
-        int16_t rawY = y_array[i] + hwConfig.lcd_gram_offset_y;
+        if (cst) {
+            x_array[i] = xs[i];
+            y_array[i] = ys[i];
+            continue;
+        }
+        int16_t rawX = xs[i] + hwConfig.lcd_gram_offset_x;
+        int16_t rawY = ys[i] + hwConfig.lcd_gram_offset_y;
 
         switch (_rotation) {
         case 1: // 90°
