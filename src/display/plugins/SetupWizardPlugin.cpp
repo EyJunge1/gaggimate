@@ -125,49 +125,50 @@ void SetupWizardPlugin::registerWsHandlers(WebSocketHandler *handler) {
         } else {
             error = "unknownTest";
         }
-        if (error == nullptr && (test != Test::NONE || requested != Test::NONE || scan != Scan::IDLE || controller->isActive()))
+        if (error == nullptr && (job != Job::IDLE || controller->isActive()))
             error = "busy";
         if (error == nullptr && (!controller->isReady() || controller->isErrorState()))
             error = "notReady";
-        if (error == nullptr)
-            requested = wanted;
+        if (error == nullptr && !reserve(wanted == Test::HEATER ? Job::HEATER : Job::PRESSURE))
+            error = "busy";
         reply(clientId, request, "res:setup:test:start", error);
     });
     ws->registerRequestHandler("req:setup:test:abort", [this, reply](uint32_t clientId, JsonDocument &request) {
-        abortRequested = true;
+        const Job current = job.load();
+        if (current == Job::HEATER || current == Job::PRESSURE)
+            abortRequested = true;
         reply(clientId, request, "res:setup:test:abort", nullptr);
     });
     ws->registerRequestHandler("req:wifi:scan", [this, reply](uint32_t clientId, JsonDocument &request) {
         const char *error = nullptr;
         if (WiFi.getMode() != WIFI_MODE_APSTA)
             error = "notAp"; // only the AP fallback keeps an idle station to scan with
-        else if (scan != Scan::IDLE || test != Test::NONE || requested != Test::NONE)
+        else if (!reserve(Job::SCAN))
             error = "busy"; // a scan steals radio time from the controller link during a test
-        if (error == nullptr)
-            scan = Scan::REQUESTED;
         reply(clientId, request, "res:wifi:scan", error);
     });
 }
 
 void SetupWizardPlugin::loop() {
-    if (scan == Scan::REQUESTED) {
-        startScan();
-    } else if (scan == Scan::RUNNING) {
-        if (scanDone.exchange(false))
+    const Job current = job.load();
+    if (current == Job::IDLE)
+        return;
+    if (current == Job::SCAN) {
+        if (scan == Scan::IDLE)
+            startScan();
+        else if (scanDone.exchange(false))
             publishScan(true);
         else if (millis() - scanStarted > SCAN_TIMEOUT_MS)
             publishScan(false);
-    }
-
-    const Test next = requested.exchange(Test::NONE);
-    if (next == Test::HEATER)
-        startHeaterTest();
-    else if (next == Test::PRESSURE)
-        startPressureTest();
-
-    if (test == Test::NONE) {
-        abortRequested = false;
         return;
+    }
+    if (test == Test::NONE) {
+        if (current == Job::HEATER)
+            startHeaterTest();
+        else
+            startPressureTest();
+        if (test == Test::NONE)
+            return;
     }
     if (abortRequested.exchange(false)) {
         *phase = Phase::DONE;
@@ -175,7 +176,7 @@ void SetupWizardPlugin::loop() {
         if (test == Test::HEATER)
             controller->setBrewHeaterTestActive(false);
         publish("aborted");
-        test = Test::NONE;
+        releaseTest();
         return;
     }
     const unsigned long now = millis();
@@ -266,7 +267,7 @@ void SetupWizardPlugin::loopPressure(unsigned long now) {
         // Stopped from the machine (button, safety cap) before the test finished
         *phase = Phase::DONE;
         publish("aborted");
-        test = Test::NONE;
+        releaseTest();
         return;
     }
     if (*phase == Phase::BUILDING) {
@@ -310,7 +311,7 @@ void SetupWizardPlugin::finish(bool passed, const char *reason) {
         controller->setBrewHeaterTestActive(false);
     *phase = Phase::DONE;
     publish(passed ? "passed" : "failed", reason);
-    test = Test::NONE;
+    releaseTest();
 }
 
 void SetupWizardPlugin::publish(const char *state, const char *reason) {
@@ -391,6 +392,7 @@ void SetupWizardPlugin::publishScan(bool success) {
     if (networks.size() > SCAN_MAX_RESULTS)
         networks.resize(SCAN_MAX_RESULTS);
     scan = Scan::IDLE;
+    job = Job::IDLE;
 
     if (ws == nullptr)
         return;

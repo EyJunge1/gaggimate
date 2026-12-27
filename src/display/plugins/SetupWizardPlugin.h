@@ -15,7 +15,7 @@ class SetupWizardPlugin : public Plugin {
   public:
     enum class Test { NONE, HEATER, PRESSURE };
     enum class Phase { IDLE, HEATING, SETTLING, BUILDING, RELEASING, DONE };
-    enum class Scan { IDLE, REQUESTED, RUNNING };
+    enum class Scan { IDLE, RUNNING };
 
     void setup(Controller *controller, PluginManager *pluginManager) override;
     void loop() override;
@@ -37,10 +37,21 @@ class SetupWizardPlugin : public Plugin {
     PluginManager *pluginManager = nullptr;
     WebSocketHandler *ws = nullptr;
 
-    std::atomic<Test> requested{Test::NONE}; // set on the AsyncTCP task, consumed in loop()
+    // A reservation spans both dispatch and execution. Only loop() releases it.
+    enum class Job { IDLE, HEATER, PRESSURE, SCAN };
+    std::atomic<Job> job{Job::IDLE};
+    bool reserve(Job wanted) {
+        Job idle = Job::IDLE;
+        return job.compare_exchange_strong(idle, wanted);
+    }
+    void releaseTest() {
+        test = Test::NONE;
+        abortRequested = false;
+        job = Job::IDLE;
+    }
     std::atomic<bool> abortRequested{false};
 
-    std::atomic<Test> test{Test::NONE}; // read by the busy check on the AsyncTCP task
+    Test test = Test::NONE;
     std::shared_ptr<std::atomic<Phase>> phase = std::make_shared<std::atomic<Phase>>(Phase::IDLE);
     unsigned long phaseStarted = 0;
     unsigned long lastPublish = 0;
@@ -51,7 +62,7 @@ class SetupWizardPlugin : public Plugin {
     float riseRef = 0.0f; // last pressure that counted as still rising
     float residualPressure = 0.0f;
 
-    std::atomic<Scan> scan{Scan::IDLE};
+    Scan scan = Scan::IDLE;
     std::atomic<bool> scanDone{false}; // set from the Wi-Fi event task
     unsigned long scanStarted = 0;
 };
