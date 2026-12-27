@@ -60,16 +60,16 @@ void Heater::loop() {
         return;
 
     lock.unlock();
-    const float sample = sensor->read();
+    const auto sample = sensor->snapshot();
     lock.lock();
     // Even a stop followed immediately by a new demand cancels this sample.
     if (cycle != generation)
         return;
-    if (sensor->isErrorState() || !std::isfinite(sample) || sample <= 0.0f) {
+    if (sample.error || !std::isfinite(sample.temperature) || sample.temperature <= 0.0f) {
         disableOutput();
         return;
     }
-    temperature = sample;
+    temperature = sample.value();
     simplePid->setMode(SimplePID::Control::automatic);
     loopPid();
     softPwm(TUNER_OUTPUT_SPAN);
@@ -175,8 +175,9 @@ void Heater::loopPid() {
 
 bool Heater::checkAutotuneSafety(std::unique_lock<std::mutex> &lock) {
     // Both sensors cache their latest reading; polling here does not trigger a bus transaction.
-    temperature = sensor->read();
-    if (!sensor->isErrorState() && std::isfinite(temperature) && temperature > 0.0f && temperature <= MAX_AUTOTUNE_TEMP)
+    const auto sample = sensor->snapshot();
+    temperature = sample.value();
+    if (!sample.error && std::isfinite(temperature) && temperature > 0.0f && temperature <= MAX_AUTOTUNE_TEMP)
         return true;
 
     tuneState = TuneState::Idle;

@@ -28,15 +28,13 @@ template <typename T> static T constrain(T v, T lo, T hi) { return std::min(std:
 #include "SimplePID/SimplePID.cpp"
 #include "peripherals/Heater.cpp"
 #include "peripherals/HeaterCoordinator.cpp"
-float TemperatureSensor::read() { return 20; }
-bool TemperatureSensor::isErrorState() { return false; }
-void TemperatureSensor::setup() {}
 struct Sensor : TemperatureSensor {
     std::function<void()> pause;
-    float read() override {
+    void setup() override {}
+    Snapshot snapshot() const override {
         if (pause)
             pause();
-        return 80;
+        return {80, now, false};
     }
 };
 void setUp() {

@@ -51,10 +51,6 @@ static void captureWake(TickType_t *base, TickType_t interval) {
 #include "peripherals/Heater.cpp"
 #include "peripherals/HeaterCoordinator.cpp"
 
-float TemperatureSensor::read() { return 30.0f; }
-bool TemperatureSensor::isErrorState() { return false; }
-void TemperatureSensor::setup() {}
-
 struct Sensor : TemperatureSensor {
     uint32_t changeAt = UINT32_MAX;
     float changedValue = 30.0f;
@@ -62,8 +58,12 @@ struct Sensor : TemperatureSensor {
     bool ramp = false;
     int baselineEnd = 4;
     uint32_t readCost = 0;
-    bool isErrorState() override { return fault && nowMs >= changeAt; }
-    float read() override {
+    void setup() override {}
+    Snapshot snapshot() const override {
+        const float value = readValue();
+        return {value, nowMs, fault && nowMs >= changeAt};
+    }
+    float readValue() const {
         nowMs += readCost;
         if (ramp) {
             const int sample = nowMs / 999;

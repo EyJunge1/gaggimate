@@ -18,8 +18,6 @@ class Max31855Thermocouple : public TemperatureSensor {
   public:
     Max31855Thermocouple(int csPin, int misoPin, int sckPin, const temperature_callback_t &callback,
                          const temperature_error_callback_t &error_callback);
-    float read() override;
-    bool isErrorState() override;
 
     void setup() override;
     void loop();
@@ -33,6 +31,7 @@ class Max31855Thermocouple : public TemperatureSensor {
     size_t resultCount = 0;
     size_t bufferIndex = 0;
 
+    uint32_t lastFreshMs = 0;
     float temperature = .0f;
 
     int csPin = 0;
