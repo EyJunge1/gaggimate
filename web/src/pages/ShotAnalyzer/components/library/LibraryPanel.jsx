@@ -148,9 +148,6 @@ export function LibraryPanel({
   });
 
   // Data State
-  const [shots, setShots] = useState([]);
-  const [profiles, setProfiles] = useState([]);
-  const [navigationShots, setNavigationShots] = useState([]);
 
   // Filter & Sort State
   const [shotsSourceFilter, setShotsSourceFilter] = useState(() =>
@@ -243,7 +240,7 @@ export function LibraryPanel({
   });
   useCloseLibraryOnOutsideClick({ collapsed, panelRef, setCollapsed });
 
-  const refreshLibraries = useLibraryRefresh({
+  const { refreshLibraries, shots, profiles, navigationShots } = useLibraryRefresh({
     debouncedProfilesSearch,
     debouncedShotsSearch,
     normalizedCurrentProfileName,
@@ -255,9 +252,6 @@ export function LibraryPanel({
     profilesSourceFilter,
     selectionPromotionsEnabled,
     setLoading,
-    setNavigationShots,
-    setProfiles,
-    setShots,
     shotsPinnedFirst,
     shotsSort,
     shotsSourceFilter,
@@ -307,11 +301,11 @@ export function LibraryPanel({
     }
   };
 
-  const handleDelete = async item => {
+  const handleDelete = async (item, isShot) => {
     const itemName = item.name || item.id;
     if (!confirm(t`Are you sure you want to delete "${itemName}"?`)) return;
     try {
-      await deleteLibraryItem(item);
+      await deleteLibraryItem(item, isShot);
       refreshLibraries();
     } catch (e) {
       const message = e.message;
