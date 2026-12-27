@@ -509,7 +509,7 @@ void Controller::setupWifi() {
                 ESP_LOGI(LOG_TAG, "STA got IP: %u.%u.%u.%u gw=%u.%u.%u.%u", (unsigned)(ip & 0xff), (unsigned)((ip >> 8) & 0xff),
                          (unsigned)((ip >> 16) & 0xff), (unsigned)((ip >> 24) & 0xff), (unsigned)(gw & 0xff),
                          (unsigned)((gw >> 8) & 0xff), (unsigned)((gw >> 16) & 0xff), (unsigned)((gw >> 24) & 0xff));
-                wifiConnectedPending = true;
+                wifiLink.publish(WifiLink::Connected);
             },
             WiFiEvent_t::ARDUINO_EVENT_WIFI_STA_GOT_IP);
         WiFi.onEvent(
@@ -527,7 +527,7 @@ void Controller::setupWifi() {
                 ESP_LOGW(LOG_TAG, "STA disconnected: reason=%u (%s) bssid=%02x:%02x:%02x:%02x:%02x:%02x ssid=%.*s", d.reason,
                          name && *name ? name : "vendor/unknown", d.bssid[0], d.bssid[1], d.bssid[2], d.bssid[3], d.bssid[4],
                          d.bssid[5], (int)d.ssid_len, d.ssid);
-                wifiDisconnectedPending = true;
+                wifiLink.publish(WifiLink::Disconnected);
             },
             WiFiEvent_t::ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
         WiFi.onEvent([](WiFiEvent_t, WiFiEventInfo_t) { ESP_LOGW(LOG_TAG, "STA lost IP"); },
@@ -597,7 +597,7 @@ void Controller::setupWifi() {
     if (!identity.begin(radioReady))
         ESP_LOGE(LOG_TAG, "Device identity unavailable; continuing without discovery ID");
 
-    // STA path: STA_GOT_IP handler already set wifiConnectedPending; loop()
+    // STA path: STA_GOT_IP handler already published the link state; loop()
     // dispatches controller:wifi:connect from there. AP path has no STA_GOT_IP,
     // so it needs the explicit trigger here.
     if (isApConnection) {
@@ -606,14 +606,11 @@ void Controller::setupWifi() {
 }
 
 void Controller::loop() {
-    // Act on WiFi link-state changes flagged by the (small-stack) event task here
-    // on the main loop. Disconnect before connect so a flap is ordered correctly.
-    if (wifiDisconnectedPending) {
-        wifiDisconnectedPending = false;
+    // Coalesce flaps on the event task; dispatch only the latest state on the main loop.
+    const auto link = wifiLink.take();
+    if (link == WifiLink::Disconnected) {
         pluginManager->trigger("controller:wifi:disconnect");
-    }
-    if (wifiConnectedPending) {
-        wifiConnectedPending = false;
+    } else if (link == WifiLink::Connected) {
         pluginManager->trigger("controller:wifi:connect", "AP", isApConnection ? 1 : 0);
     }
 
