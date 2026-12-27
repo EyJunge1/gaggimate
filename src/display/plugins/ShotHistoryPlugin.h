@@ -55,8 +55,8 @@ class ShotHistoryPlugin : public Plugin {
     bool buildIndex(int &total, int &current);
     void progress(const char *status, int total, int current);
     void discardRecording();
-    void saveNotes(const String &id, const JsonDocument &notes);
-    void loadNotes(const String &id, JsonDocument &notes);
+    bool saveNotes(uint32_t id, const JsonDocument &notes, const ShotIndexEntry *change);
+    bool loadNotes(uint32_t id, JsonDocument &notes);
     String resolveNotesPath(uint32_t id);
     struct Measurements {
         float temperature = 0, weight = 0, estimate = 0, resistance = 0, scaleFlow = 0;

@@ -85,12 +85,26 @@ String notesPath(uint32_t id) { return "/h/" + padId(String(id)) + ".json"; }
 
 // Firmware since the shot index (#449) keyed notes by the unpadded id the web UI sends
 String legacyNotesPath(uint32_t id) { return "/h/" + String(id) + ".json"; }
+constexpr char NOTE_TEMP[] = "/h/.notes.tmp";
 constexpr char RECORDING[] = "/h/.recording.tmp";
 constexpr char INDEX[] = "/h/index.bin";
 constexpr char TEMP[] = "/h/.index.tmp";
 constexpr char BACKUP[] = "/h/.index.bak";
 
 String logPath(uint32_t id) { return "/h/" + padId(String(id)) + ".slog"; }
+
+String legacyLogPath(uint32_t id) { return "/h/" + String(id) + ".slog"; }
+
+void applyNotes(ShotIndexEntry &entry, uint16_t original, const JsonDocument &notes) {
+    entry.volume = original;
+    entry.rating = notes["rating"].as<uint8_t>();
+    if (!notes.isNull()) {
+        entry.flags |= SHOT_FLAG_HAS_NOTES;
+        const float dose = notes["doseOut"].as<float>();
+        if (std::isfinite(dose) && dose > 0)
+            entry.volume = encodeUnsigned(std::min(dose, WEIGHT_MAX_VALUE / WEIGHT_SCALE), WEIGHT_SCALE, WEIGHT_MAX_VALUE);
+    }
+}
 
 bool parseId(const String &text, uint32_t &id) {
     if (text.isEmpty() || text.length() > 10)
@@ -171,6 +185,7 @@ void ShotHistoryPlugin::setup(Controller *c, PluginManager *pm) {
     recover(*fs, INDEX, BACKUP);
     removeIfPresent(*fs, TEMP);
     removeIfPresent(*fs, RECORDING);
+    removeIfPresent(*fs, NOTE_TEMP);
     pm->on("controller:brew:start", [this](const Event &) { enqueue(Command::Start); });
     pm->on("controller:brew:end", [this](const Event &) { enqueue(Command::End); });
     pm->on("controller:brew:clear", [this](const Event &) { enqueue(Command::Clear); });
@@ -403,29 +418,26 @@ void ShotHistoryPlugin::finish(unsigned long at) {
         unsigned long duration = header.durationMs;
         if (duration <= 7500) { // Exclude failed shots and flushes
             fs->remove(RECORDING);
+            removeIfPresent(*fs, notesPath(currentId.toInt()));
         } else {
             controller->getSettings().setHistoryIndex(currentId.toInt() + 1);
 
             // Merge so notes saved during extended recording keep a user-entered dose
-            if (shotDose > 0.0f) {
-                JsonDocument notes(&psramAllocator);
-                loadNotes(currentId, notes);
-                if (notes["doseIn"].isNull() || notes["doseIn"].as<String>().isEmpty()) {
-                    notes["doseIn"] = String(shotDose, 1);
-                    saveNotes(currentId, notes);
-                }
+            JsonDocument notes(&psramAllocator);
+            if (!loadNotes(currentId.toInt(), notes))
+                return;
+            if (shotDose > 0 && (notes["doseIn"].isNull() || notes["doseIn"].as<String>().isEmpty())) {
+                notes["doseIn"] = String(shotDose, 1);
+                if (!saveNotes(currentId.toInt(), notes, nullptr))
+                    return;
             }
 
-            // Always create a complete index entry via upsert.
-            // If an early entry exists, it gets overwritten with final data.
-            // If no early entry exists, a new one is appended.
             ShotIndexEntry indexEntry{};
             indexEntry.id = currentId.toInt();
             indexEntry.timestamp = header.startEpoch;
             indexEntry.duration = header.durationMs;
-            indexEntry.volume = header.finalWeight;
-            indexEntry.rating = 0;
-            indexEntry.flags = SHOT_FLAG_COMPLETED | (fs->exists(resolveNotesPath(currentId.toInt())) ? SHOT_FLAG_HAS_NOTES : 0);
+            indexEntry.flags = sampleCount ? SHOT_FLAG_COMPLETED : 0;
+            applyNotes(indexEntry, header.finalWeight, notes);
             strncpy(indexEntry.profileId, header.profileId, sizeof(indexEntry.profileId) - 1);
             indexEntry.profileId[sizeof(indexEntry.profileId) - 1] = '\0';
             strncpy(indexEntry.profileName, header.profileName, sizeof(indexEntry.profileName) - 1);
@@ -492,7 +504,9 @@ void ShotHistoryPlugin::startRecording(const Command &cmd) {
     shotStartedVolumetric = cmd.volumetric;
     std::unique_lock<std::mutex> lock(storage);
     int id = controller->getSettings().getHistoryIndex();
-    while (id >= 0 && id < INT_MAX && fs->exists(logPath(id)))
+    while (id >= 0 && id < INT_MAX &&
+           (fs->exists(logPath(id)) || fs->exists(legacyLogPath(id)) || fs->exists(notesPath(id)) ||
+            fs->exists(legacyNotesPath(id))))
         ++id;
     if (id < 0 || id == INT_MAX)
         return;
@@ -770,39 +784,33 @@ void ShotHistoryPlugin::handleRequest(JsonDocument &request, JsonDocument &respo
             response["msg"] = "Delete started";
         }
     } else if (type == "req:history:notes:get") {
-        auto id = request["id"].as<String>();
         JsonDocument notes(&psramAllocator);
-        loadNotes(id, notes);
-        response["notes"] = notes;
+        if (loadNotes(shotId, notes))
+            response["notes"] = notes;
+        else
+            response["error"] = "Notes read failed";
     } else if (type == "req:history:notes:save") {
-        auto id = request["id"].as<String>();
-        JsonDocument notes; // explicit document: variant->const JsonDocument& is ambiguous on clang
-        notes.set(request["notes"]);
-        saveNotes(id, notes);
-
-        // Update rating and volume in index
-        uint8_t rating = notes["rating"].as<uint8_t>();
-
-        // Check if user provided a doseOut value to override volume
-        uint16_t volume = 0;
-        if (notes["doseOut"].is<String>() && !notes["doseOut"].as<String>().isEmpty()) {
-            float doseOut = notes["doseOut"].as<String>().toFloat();
-            if (doseOut > 0.0f) {
-                volume = encodeUnsigned(doseOut, WEIGHT_SCALE, WEIGHT_MAX_VALUE);
-            }
-        }
-
-        // Always use updateIndexMetadata - it handles both rating and optional volume
-        ShotIndexEntry change{};
-        change.id = shotId;
-        change.rating = rating;
-        change.volume = volume;
-        if (activeId != static_cast<int>(shotId) && !editIndex(Edit::Notes, change)) {
-            response["error"] = "Index update failed";
+        JsonDocument notes(&psramAllocator);
+        if (!request["notes"].is<JsonObject>() || !notes.set(request["notes"])) {
+            response["error"] = "Invalid notes";
             return;
         }
-
-        response["msg"] = "Ok";
+        ShotIndexEntry change{};
+        change.id = shotId;
+        const bool active = activeId == static_cast<int>(shotId);
+        if (!active) {
+            File log = fs->open(fs->exists(logPath(shotId)) ? logPath(shotId) : legacyLogPath(shotId));
+            ShotLogHeader recorded{};
+            if (!readLogHeader(log, recorded)) {
+                response["error"] = "Shot unavailable";
+                return;
+            }
+            applyNotes(change, recorded.finalWeight, notes);
+        }
+        if (!saveNotes(shotId, notes, active ? nullptr : &change))
+            response["error"] = "Notes update failed";
+        else
+            response["msg"] = "Ok";
     } else if (type == "req:history:rebuild") {
         if (const char *error = startAsyncRebuild()) {
             response["error"] = error;
@@ -812,34 +820,54 @@ void ShotHistoryPlugin::handleRequest(JsonDocument &request, JsonDocument &respo
     }
 }
 
-void ShotHistoryPlugin::saveNotes(const String &id, const JsonDocument &notes) {
-    File file = fs->open(resolveNotesPath(id.toInt()), FILE_WRITE);
-    if (file) {
-        String notesStr;
-        serializeJson(notes, notesStr);
-        file.print(notesStr);
-        file.close();
+bool ShotHistoryPlugin::saveNotes(uint32_t id, const JsonDocument &notes, const ShotIndexEntry *change) {
+    const String path = resolveNotesPath(id);
+    const String backup = path + ".bak";
+    if (notes.overflowed() || !recover(*fs, path, backup))
+        return false;
+    Candidate next(*fs, NOTE_TEMP);
+    String data;
+    serializeJson(notes, data);
+    if (!next.file || data.length() != measureJson(notes) ||
+        next.file.write(reinterpret_cast<const uint8_t *>(data.c_str()), data.length()) != data.length())
+        return false;
+    next.file.close();
+    File check = fs->open(NOTE_TEMP);
+    if (!check || check.size() != data.length() || check.readString() != data)
+        return false;
+    check.close();
+    const bool previous = fs->exists(path);
+    if (previous && !fs->rename(path, backup))
+        return false;
+    if (!fs->rename(NOTE_TEMP, path) || (change && !editIndex(Edit::Notes, *change))) {
+        if (!removeIfPresent(*fs, path) || (previous && !fs->rename(backup, path)))
+            ESP_LOGE("ShotHistoryPlugin", "Failed to roll back notes");
+        return false;
     }
+    if (previous && !fs->remove(backup))
+        ESP_LOGW("ShotHistoryPlugin", "Pending notes backup cleanup");
+    return true;
 }
 
-void ShotHistoryPlugin::loadNotes(const String &id, JsonDocument &notes) {
-    File file = fs->open(resolveNotesPath(id.toInt()), "r");
-    if (file) {
-        String notesStr = file.readString();
-        file.close();
-        deserializeJson(notes, notesStr);
-    }
+bool ShotHistoryPlugin::loadNotes(uint32_t id, JsonDocument &notes) {
+    const String path = resolveNotesPath(id);
+    if (!recover(*fs, path, path + ".bak"))
+        return false;
+    if (!fs->exists(path))
+        return true;
+    File file = fs->open(path);
+    if (!file)
+        return false;
+    const String data = file.readString();
+    return data.length() == file.size() && !deserializeJson(notes, data) && notes.is<JsonObject>();
 }
 
-// Returns the canonical notes path, moving a legacy unpadded-id file onto it (the UI has shown that one since #449)
 String ShotHistoryPlugin::resolveNotesPath(uint32_t id) {
-    String path = notesPath(id);
-    String legacy = legacyNotesPath(id);
-    if (legacy != path && fs->exists(legacy)) {
-        fs->remove(path);
-        if (!fs->rename(legacy.c_str(), path.c_str())) {
+    const String path = notesPath(id), legacy = legacyNotesPath(id);
+    if (legacy != path && (fs->exists(legacy) || fs->exists(legacy + ".bak"))) {
+        // The unpadded file was authoritative in older web UIs.
+        if (fs->exists(path) || !fs->rename(legacy, path))
             return legacy;
-        }
     }
     return path;
 }
@@ -880,6 +908,7 @@ void ShotHistoryPlugin::discardRecording() {
     currentFile.close();
     isFileOpen = recording = extendedRecording = false;
     fs->remove(RECORDING);
+    removeIfPresent(*fs, notesPath(activeId));
     activeId = -1;
 }
 
@@ -933,8 +962,9 @@ bool ShotHistoryPlugin::editIndex(Edit edit, const ShotIndexEntry &change) {
                 entry = change;
             else {
                 entry.rating = change.rating;
-                if (change.volume)
-                    entry.volume = change.volume;
+                if (entry.flags & SHOT_FLAG_DELETED)
+                    return false;
+                entry.volume = change.volume;
                 entry.flags |= SHOT_FLAG_HAS_NOTES;
             }
         }
@@ -1155,8 +1185,6 @@ bool ShotHistoryPlugin::buildIndex(int &total, int &current) {
         entry.id = shotId;
         entry.timestamp = shotHeader.startEpoch;
         entry.duration = shotHeader.durationMs;
-        entry.volume = shotHeader.finalWeight;
-        entry.rating = 0; // Will be updated if notes exist
         entry.flags = SHOT_FLAG_COMPLETED;
         strncpy(entry.profileId, shotHeader.profileId, sizeof(entry.profileId) - 1);
         entry.profileId[sizeof(entry.profileId) - 1] = '\0';
@@ -1203,36 +1231,11 @@ bool ShotHistoryPlugin::buildIndex(int &total, int &current) {
             entry.avgFlow = flowCount ? static_cast<uint16_t>(flowSum / flowCount) : 0;
         }
 
-        // Check for notes and extract rating and volume override
-        String shotNotesPath = resolveNotesPath(shotId);
-        if (fs->exists(shotNotesPath)) {
-            entry.flags |= SHOT_FLAG_HAS_NOTES;
-
-            File notesFile = fs->open(shotNotesPath, "r");
-            if (!notesFile)
-                return false;
-            {
-                String notesStr = notesFile.readString();
-                notesFile.close();
-
-                JsonDocument notesDoc(&psramAllocator);
-                if (deserializeJson(notesDoc, notesStr))
-                    return false;
-                {
-                    entry.rating = notesDoc["rating"].as<uint8_t>();
-
-                    // Check if user provided a doseOut value to override volume
-                    if (notesDoc["doseOut"].is<String>() && !notesDoc["doseOut"].as<String>().isEmpty()) {
-                        float doseOut = notesDoc["doseOut"].as<String>().toFloat();
-                        if (doseOut > 0.0f) {
-                            entry.volume = encodeUnsigned(doseOut, WEIGHT_SCALE, WEIGHT_MAX_VALUE);
-                        }
-                    }
-                }
-            }
-        }
-
         shotFile.close();
+        JsonDocument notes(&psramAllocator);
+        if (!loadNotes(shotId, notes))
+            return false;
+        applyNotes(entry, shotHeader.finalWeight, notes);
 
         if (!writeRecord(next.file, entry))
             return false;

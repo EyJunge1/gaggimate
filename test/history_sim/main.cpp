@@ -130,6 +130,53 @@ struct HistoryRegression {
         history.record();
         assert(saved == before + 1);
     }
+    bool save(unsigned id, const char *dose, unsigned rating) {
+        JsonDocument request, response;
+        request["tp"] = "req:history:notes:save";
+        request["id"] = String(id);
+        request["notes"]["rating"] = rating;
+        request["notes"]["text"] = "espresso";
+        if (dose)
+            request["notes"]["doseOut"] = dose;
+        history.handleRequest(request, response);
+        return response["msg"] == "Ok" && response["error"].isNull();
+    }
+    void notesTests() {
+        start(93);
+        const unsigned id = history.activeId;
+        events.trigger("controller:volumetric-measurement:active:change", "value", 4.0f);
+        history.record();
+        stop();
+        history.record();
+        auto checkNotes = [&](unsigned volume, unsigned rating) {
+            ShotIndexEntry entry{};
+            assert(history.readRecentEntries(&entry, 1) == 1 && entry.id == id);
+            assert(entry.volume == volume && entry.rating == rating && (entry.flags & SHOT_FLAG_HAS_NOTES));
+            auto bytes = indexBytes();
+            rebuild("completed");
+            assert(indexBytes() == bytes);
+        };
+        assert(save(id, nullptr, 0));
+        checkNotes(40, 0);
+        assert(save(id, "32.5", 4));
+        checkNotes(325, 4);
+        File::beforeWrite = [](const char *, size_t n) { return n - 1; };
+        assert(!save(id, "12", 1));
+        File::beforeWrite = nullptr;
+        FS::failRenameFrom = "/h/.index.tmp";
+        assert(!save(id, "12", 1));
+        FS::failRenameFrom = nullptr;
+        checkNotes(325, 4);
+        assert(save(id, nullptr, 0));
+        checkNotes(40, 0);
+        start(94);
+        assert(save(history.activeId, "22", 3));
+        stop();
+        history.record();
+        auto bytes = indexBytes();
+        rebuild("completed");
+        assert(indexBytes() == bytes);
+    }
     void benchmark() {
         ShotLogHeader log{};
         log.magic = SHOT_LOG_MAGIC;
@@ -201,6 +248,7 @@ struct HistoryRegression {
         history.runMaintenance();
         indexTests();
         writeTests();
+        notesTests();
         assert(!history.startAsyncDeleteAll());
         assert(history.startAsyncRebuild());
         history.runMaintenance();
