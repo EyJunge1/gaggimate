@@ -50,9 +50,8 @@
     },
     "dose": {
       "type": "number",
-      "minimum": 1,
-      "maximum": 100,
-      "description": "The dose in grams to use for this specific shot. This dose can be referenced in a ratio type target. Quick adjustments of the dose will then be reflect in volumetric brewing."
+      "anyOf": [{ "const": 0 }, { "minimum": 1, "maximum": 100 }],
+      "description": "Firmware writes 0 when no dose is configured. The dose in grams to use for this specific shot. This dose can be referenced in a ratio type target. Quick adjustments of the dose will then be reflect in volumetric brewing."
     },
     "favorite": {
       "type": "boolean",
@@ -171,6 +170,11 @@
             "Starts fast, decelerates to target.",
             "Accelerates at start, decelerates at end."
           ]
+        },
+        "target": {
+          "type": "string",
+          "enum": ["time", "volumetric", "pumped"],
+          "default": "time"
         },
         "duration": {
           "type": "number",
