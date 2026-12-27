@@ -32,8 +32,8 @@ GearpumpAddon::GearpumpAddon(uint8_t addr, uint8_t sda, uint8_t scl, uint8_t int
     }
 }
 
-void GearpumpAddon::setup(float *power) {
-    _power = power;
+void GearpumpAddon::setup(const Pump *pump) {
+    _pump = pump;
     io = std::make_unique<GearpumpSharedIO>(_bus, _addr, _busMutex);
     const bool expanderReady = io->prepare();
     if (!expanderReady)
@@ -134,7 +134,7 @@ bool GearpumpAddon::setupDac() {
 }
 
 void GearpumpAddon::loop() {
-    if (_power == nullptr)
+    if (_pump == nullptr)
         return;
     if (_fault || !_ready) {
         if (millis() - _lastRetry < 1000)
@@ -150,7 +150,7 @@ void GearpumpAddon::loop() {
             ESP_LOGI(LOG_TAG, "DAC started after retry");
         }
     }
-    const float fraction = *_power / 100.0f * _maxPower;
+    const float fraction = _pump->getPowerTarget() / 100.0f * _maxPower;
     const uint16_t value =
         std::isfinite(fraction) ? uint16_t(std::round(std::max(0.0f, std::min(1.0f, fraction)) * MCP4725_MAXVALUE)) : 0;
     if (!_fault && value == _lastDacValue) {

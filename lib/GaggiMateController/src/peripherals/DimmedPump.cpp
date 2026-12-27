@@ -1,8 +1,5 @@
 #include "DimmedPump.h"
 
-#include <ExtensionIOXL9555.hpp>
-#include <GaggiMateController.h>
-
 DimmedPump::DimmedPump(uint8_t ssr_pin, uint8_t sense_pin, PressureSensor *pressure_sensor, PressureControlRate controlRate)
     : _ssr_pin(ssr_pin), _sense_pin(sense_pin), _psm(_sense_pin, _ssr_pin, 100, FALLING, 1, 4), _pressureSensor(pressure_sensor),
       _controlRate(controlRate), _pressureController(pressureControlPeriodS(controlRate), &_ctrlPressure, &_ctrlFlow,
@@ -22,6 +19,7 @@ void DimmedPump::setup() {
 }
 
 void DimmedPump::loop() {
+    std::lock_guard<std::mutex> lock(mutex);
     const int64_t now = esp_timer_get_time();
     const float elapsed = _lastUpdateUs ? (now - _lastUpdateUs) / 1000000.0f : pressureControlPeriodS(_controlRate);
     _lastUpdateUs = now;
@@ -33,8 +31,12 @@ void DimmedPump::loop() {
 }
 
 void DimmedPump::setPower(float setpoint) {
+    if (setpoint == 0.0f)
+        ++stopping;
+    std::lock_guard<std::mutex> lock(mutex);
+    if (setpoint != 0.0f && stopping)
+        return;
     ESP_LOGV(LOG_TAG, "Setting power to %2f", setpoint);
-    _ctrlPressure = setpoint > 0 ? 20.0f : 0.0f;
     _mode = ControlMode::POWER;
     _power = std::clamp(setpoint, 0.0f, 100.0f);
     _controllerPower = _power; // Feed manual control back into pressure controller
@@ -43,18 +45,33 @@ void DimmedPump::setPower(float setpoint) {
     if (_power == 0.0f) {
         _currentFlow = 0.0f;
     }
-    _psm.set(static_cast<int>(_binaryMode ? (_power > 0 ? 100.0f : 0.0f) : _power));
+    applyPower();
+    if (setpoint == 0.0f)
+        --stopping;
 }
 
-float DimmedPump::getCoffeeVolume() { return _pressureController.getCoffeeOutputEstimate(); }
+float DimmedPump::getCoffeeVolume() {
+    std::lock_guard<std::mutex> lock(mutex);
+    return _pressureController.getCoffeeOutputEstimate();
+}
 
-float DimmedPump::getPumpFlow() { return _currentFlow; }
+float DimmedPump::getPumpFlow() {
+    std::lock_guard<std::mutex> lock(mutex);
+    return _currentFlow;
+}
 
-float DimmedPump::getPuckFlow() { return _pressureController.getCoffeeFlowRate(); }
+float DimmedPump::getPuckFlow() {
+    std::lock_guard<std::mutex> lock(mutex);
+    return _pressureController.getCoffeeFlowRate();
+}
 
-float DimmedPump::getPuckResistance() { return _pressureController.getPuckResistance(); }
+float DimmedPump::getPuckResistance() {
+    std::lock_guard<std::mutex> lock(mutex);
+    return _pressureController.getPuckResistance();
+}
 
 void DimmedPump::tare() {
+    std::lock_guard<std::mutex> lock(mutex);
     _pumpedWater = 0.0f;
     _pressureController.tare();
     _pressureController.reset();
@@ -79,7 +96,13 @@ void DimmedPump::updatePower(bool freshPressure, float sampleTime, float elapsed
         const bool floor = (_ctrlPressure > 0.0f || _ctrlFlow > 0.0f) && _controllerPower < _minPower;
         _power = floor ? _minPower : _controllerPower;
     }
-    if (_binaryMode) {
+    applyPower();
+}
+
+void DimmedPump::applyPower() {
+    if (stopping) {
+        _psm.set(0);
+    } else if (_binaryMode) {
         int binaryPower = (_controllerPower > 0 || _ctrlPressure > 0 || _ctrlFlow > 0) ? 100 : 0;
         _psm.set(binaryPower);
     } else {
@@ -88,6 +111,9 @@ void DimmedPump::updatePower(bool freshPressure, float sampleTime, float elapsed
 }
 
 void DimmedPump::setFlowTarget(float targetFlow, float pressureLimit) {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (stopping)
+        return;
     _mode = ControlMode::FLOW;
     _ctrlFlow = targetFlow;
     _ctrlPressure = pressureLimit;
@@ -95,30 +121,46 @@ void DimmedPump::setFlowTarget(float targetFlow, float pressureLimit) {
 }
 
 void DimmedPump::setPressureTarget(float targetPressure, float flowLimit) {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (stopping)
+        return;
     _mode = ControlMode::PRESSURE;
     _ctrlFlow = flowLimit;
     _ctrlPressure = targetPressure;
     _pressureController.setFlowLimit(flowLimit);
 }
 
-void DimmedPump::setValveState(bool open) { _valveStatus = open; }
+void DimmedPump::setValveState(bool open) {
+    std::lock_guard<std::mutex> lock(mutex);
+    _valveStatus = open;
+}
 
-void DimmedPump::setBinaryMode(bool binaryMode) { _binaryMode = binaryMode; }
+void DimmedPump::setBinaryMode(bool binaryMode) {
+    std::lock_guard<std::mutex> lock(mutex);
+    _binaryMode = binaryMode;
+}
 
-void DimmedPump::setMinPower(float minPower) { _minPower = std::isfinite(minPower) ? std::clamp(minPower, 0.0f, 100.0f) : 0.0f; }
+void DimmedPump::setMinPower(float minPower) {
+    std::lock_guard<std::mutex> lock(mutex);
+    _minPower = std::isfinite(minPower) ? std::clamp(minPower, 0.0f, 100.0f) : 0.0f;
+}
 
 void DimmedPump::setPumpFlowCoeff(float oneBarFlow, float nineBarFlow) {
+    std::lock_guard<std::mutex> lock(mutex);
     _pressureController.setPumpFlowCoeff(oneBarFlow, nineBarFlow);
 }
 
 void DimmedPump::setPumpFlowPolyCoeffs(float a, float b, float c, float d) {
+    std::lock_guard<std::mutex> lock(mutex);
     _pressureController.setPumpFlowPolyCoeffs(a, b, c, d);
 }
 
 void DimmedPump::setPumpSlipPolyCoeffs(float a, float b, float c, float d) {
+    std::lock_guard<std::mutex> lock(mutex);
     _pressureController.setPumpSlipPolyCoeffs(a, b, c, d);
 }
 
 void DimmedPump::setGains(float commutationGain, float convergenceGain, float integralGain) {
+    std::lock_guard<std::mutex> lock(mutex);
     _pressureController.setGains(commutationGain, convergenceGain, integralGain);
 }

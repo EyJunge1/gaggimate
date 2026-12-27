@@ -196,7 +196,7 @@ void GaggiMateController::setup() {
     }
 
     if (this->gearpumpAddon != nullptr) {
-        this->gearpumpAddon->setup(this->pump->getPumpPowerPtr());
+        this->gearpumpAddon->setup(this->pump.get());
         auto dimmedPump = static_cast<DimmedPump *>(pump.get());
         dimmedPump->setBinaryMode(true);
     }
@@ -214,6 +214,11 @@ void GaggiMateController::setup() {
             else if (channel < SYSTEM_LED_CHANNEL && ledController)
                 ledController->setChannel(channel, brightness);
         });
+    // Set up thermal feedforward for main heater if pressure/dimming capability exists
+    if (heater && _config.capabilites.dimming && _config.capabilites.pressure) {
+        auto dimmedPump = static_cast<DimmedPump *>(pump.get());
+        heater->setThermalFeedforward([dimmedPump]() { return dimmedPump->getBrewFlow(); }, 23.0f);
+    }
     brewTemperature->setup();
     heater->setup();
     valve->setup();
@@ -239,15 +244,6 @@ void GaggiMateController::setup() {
     }
     if (tankLevel != nullptr) {
         tankLevel->setup();
-    }
-    // Set up thermal feedforward for main heater if pressure/dimming capability exists
-    if (heater && _config.capabilites.dimming && _config.capabilites.pressure) {
-        auto dimmedPump = static_cast<DimmedPump *>(pump.get());
-        float *pumpFlowPtr = dimmedPump->getPumpFlowPtr();
-        int *valveStatusPtr = dimmedPump->getValveStatusPtr();
-
-        heater->setThermalFeedforward(pumpFlowPtr, 23.0f, valveStatusPtr);
-        heater->setFeedforwardScale(0.0f);
     }
     // Initialize last ping time
     {
@@ -437,7 +433,7 @@ void GaggiMateController::loop() {
     // Keep zero tracking and idle display quantization out of the measurement
     // path whenever the brew valve or pump can be adding liquid to the cup.
     if (hardwareScale != nullptr) {
-        const float pumpPower = pump != nullptr && pump->getPumpPowerPtr() != nullptr ? *pump->getPumpPowerPtr() : 0.0f;
+        const float pumpPower = pump ? pump->getPowerTarget() : 0.0f;
         const bool scaleActivity = (valve != nullptr && valve->getState()) || pumpPower > 0.01f ||
                                    (_config.capabilites.dualBoiler && aux != nullptr && aux->getState());
         hardwareScale->setBrewingActive(scaleActivity);
@@ -531,7 +527,7 @@ void GaggiMateController::detectAddon() {
         bus.beginTransmission(addr);
         if (bus.endTransmission() == 0) {
             ESP_LOGI(LOG_TAG, "Found an extension at address 0x%X", addr);
-            if (addr == 0x26) {
+            if (supportsGearpumpAddon(_config.capabilites.dimming, addr)) {
                 ESP_LOGI(LOG_TAG, "Identified addon as Gearpump Addon");
                 gearpumpAddon =
                     std::make_unique<GearpumpAddon>(addr, _config.ext3Pin, _config.ext2Pin, _config.ext1Pin, bus, sharedAdcBus);
@@ -598,7 +594,7 @@ void GaggiMateController::thermalRunawayShutdown() {
 }
 
 void GaggiMateController::sendSensorData() {
-    const float pumpPower = *pump->getPumpPowerPtr();
+    const float pumpPower = pump->getPowerTarget();
     const float heaterPower = heater ? heater->getDutyCycle() : 0.0f;
     float puckFlow = 0.0f;
     float pumpFlow = 0.0f;
@@ -726,11 +722,10 @@ void GaggiMateController::handleSerialCommand(char c) {
         ESP_LOGI("Controller", "║  └─ Thermocouple Error: %d", brew.error);
         ESP_LOGI("Controller", "║");
         ESP_LOGI("Controller", "╠═ Readings");
-        if (_config.capabilites.pressure) {
+        if (_config.capabilites.dimming && _config.capabilites.pressure) {
             auto dimmedPump = static_cast<DimmedPump *>(pump.get());
             ESP_LOGI("Controller", "║  ├─ Pressure: %.2f", pressureSensor->getPressure());
             ESP_LOGI("Controller", "║  ├─ Flow: %.2f", dimmedPump->getPumpFlow());
-            ESP_LOGI("Controller", "║  ├─ Pump Power: %.2f", dimmedPump->getPowerTarget());
         }
         if (_config.capabilites.dualBoiler) {
             ESP_LOGI("Controller", "║  ├─ Steam Boiler Low: %.2f", waterSense ? waterSense->getState() : false);
@@ -744,13 +739,12 @@ void GaggiMateController::handleSerialCommand(char c) {
             ESP_LOGI("Controller", "║  ├─ Aux: %d", aux->getState());
             ESP_LOGI("Controller", "║  ├─ Steam Temperature: %d", heater2->getSetpoint());
         }
-        if (_config.capabilites.pressure) {
+        if (_config.capabilites.dimming && _config.capabilites.pressure) {
             auto dimmedPump = static_cast<DimmedPump *>(pump.get());
             ESP_LOGI("Controller", "║  ├─ Pressure: %.2f", dimmedPump->getPressureTarget());
             ESP_LOGI("Controller", "║  ├─ Flow: %.2f", dimmedPump->getFlowTarget());
-            ESP_LOGI("Controller", "║  ├─ Pump Power: %.2f", dimmedPump->getPowerTarget());
-            ESP_LOGI("Controller", "║  ├─ Pump Power: %.2f", dimmedPump->getPowerTarget());
         }
+        ESP_LOGI("Controller", "║  ├─ Pump Power: %.2f", pump->getPowerTarget());
         ESP_LOGI("Controller", "║  └─ Temperature: %.2f", heater->getSetpoint());
         ESP_LOGI("Controller", "║");
 

@@ -113,15 +113,9 @@ void Heater::stop() {
     disableOutput();
 }
 
-void Heater::setThermalFeedforward(float *pumpFlowPtr, float incomingWaterTemp, int *valveStatusPtr) {
-    pumpFlowRate = pumpFlowPtr;
-    valveStatus = valveStatusPtr;
+void Heater::setThermalFeedforward(std::function<float()> brewFlow, float incomingWaterTemp) {
+    this->brewFlow = std::move(brewFlow);
     this->incomingWaterTemp = incomingWaterTemp;
-
-    ESP_LOGI(LOG_TAG, "Thermal feedforward setup - incoming water temp: %.1f°C, valve tracking: %s", incomingWaterTemp,
-             valveStatusPtr ? "enabled" : "disabled");
-    ESP_LOGI(LOG_TAG, "Feedforward will be %s based on Kff value (currently %.3f)", combinedKff > 0.0f ? "ENABLED" : "DISABLED",
-             combinedKff);
 }
 
 void Heater::setFeedforwardScale(float combinedKff) {
@@ -143,9 +137,9 @@ bool Heater::autotune(int testTimeSec, int windowSize, int heaterWattage) {
 void Heater::loopPid() {
     // Calculate and set disturbance feedforward BEFORE PID update
     // Only apply thermal feedforward when Kf>0, valve is open, and water is flowing
-    if (combinedKff > 0.0f && pumpFlowRate && *pumpFlowRate > 0.01f && valveStatus && *valveStatus != 0) {
-        float currentFlowRate = *pumpFlowRate; // Use raw flow rate for fast response
-        float disturbanceGain = calculateDisturbanceFeedforwardGain();
+    const float currentFlowRate = combinedKff > 0.0f && brewFlow ? brewFlow() : 0.0f;
+    if (currentFlowRate > 0.01f) {
+        float disturbanceGain = calculateDisturbanceFeedforwardGain(currentFlowRate);
 
         // Apply smoothed temperature-based safety scaling
         float tempError = temperature - setpoint;
@@ -308,13 +302,7 @@ void Heater::plot(float optimumOutput, float outputScale, uint8_t everyNth) {
         plotCount++;
 }
 
-float Heater::calculateDisturbanceFeedforwardGain() {
-    if (combinedKff <= 0.0f || !pumpFlowRate || *pumpFlowRate <= 0.01f) {
-        return 0.0f;
-    }
-
-    float currentFlowRate = *pumpFlowRate; // Use raw flow rate for fast response
-
+float Heater::calculateDisturbanceFeedforwardGain(float currentFlowRate) {
     // Calculate temperature difference (target - incoming water temperature)
     float tempDelta = setpoint - incomingWaterTemp;
     if (tempDelta <= 0.0f)
