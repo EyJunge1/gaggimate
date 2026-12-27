@@ -20,8 +20,8 @@ bool ResumableDownloader::run() {
     bool ok = false;
     uint32_t backoffMs = _policy.initialBackoffMs;
     int withoutProgress = 0;
+    size_t highWater = _received;
     for (_attempts = 1; _attempts <= _policy.maxTotalAttempts; _attempts++) {
-        _progressed = false;
         Outcome outcome = runAttempt(buffer);
         if (outcome == Outcome::DONE) {
             ok = true;
@@ -30,8 +30,9 @@ bool ResumableDownloader::run() {
         if (outcome == Outcome::FATAL) {
             break;
         }
-        // An attempt that moved the offset forward does not count against the budget; only dead ones do.
-        if (_progressed) {
+        // Restarts (including missing validators) can replay an already written prefix.
+        if (_received > highWater) {
+            highWater = _received;
             withoutProgress = 0;
             backoffMs = _policy.initialBackoffMs;
         } else {
@@ -158,7 +159,6 @@ ResumableDownloader::Outcome ResumableDownloader::readBody(uint8_t *buffer) {
             return Outcome::FATAL;
         }
         _received += static_cast<size_t>(n);
-        _progressed = true;
         reportProgress(false);
         _env.yieldAfterChunk();
     }

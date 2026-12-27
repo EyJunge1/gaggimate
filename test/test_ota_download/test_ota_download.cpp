@@ -433,6 +433,18 @@ void test_too_many_redirects_fail_attempt() {
     ok.expectAsset();
 }
 
+void test_replayed_prefix_without_etag_exhausts_budget() {
+    Rig rig;
+    rig.transport.noEtag = true;
+    for (int i = 1; i <= 64; ++i)
+        rig.transport.faults[i] = {Fault::DROP_AFTER, 4096};
+    TEST_ASSERT_FALSE(rig.run());
+    TEST_ASSERT_EQUAL(9, rig.attempts);
+    TEST_ASSERT_EQUAL(8, rig.sink.restarts);
+    TEST_ASSERT_EQUAL(4096, rig.sink.data.size());
+    TEST_ASSERT_EQUAL(30000, rig.env.delays.back());
+}
+
 void test_resume_without_etag_restarts_instead() {
     Rig rig;
     rig.transport.noEtag = true;
@@ -519,6 +531,7 @@ int main() {
     RUN_TEST(test_sink_write_failure_is_fatal);
     RUN_TEST(test_missing_location_retries_then_gives_up);
     RUN_TEST(test_too_many_redirects_fail_attempt);
+    RUN_TEST(test_replayed_prefix_without_etag_exhausts_budget);
     RUN_TEST(test_resume_without_etag_restarts_instead);
     RUN_TEST(test_alloc_failure_returns_false_without_attempts);
     RUN_TEST(test_many_drops_still_complete);
