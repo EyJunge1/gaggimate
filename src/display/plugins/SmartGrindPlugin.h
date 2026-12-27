@@ -1,6 +1,7 @@
 #ifndef SMARTGRINDPLUGIN_H
 #define SMARTGRINDPLUGIN_H
 #include "../core/Plugin.h"
+#include "RelayCommands.h"
 #include <Arduino.h>
 
 const String COMMAND_ON = "Power%20On";
@@ -22,7 +23,8 @@ class SmartGrindPlugin : public Plugin {
   private:
     void start();
     void stop();
-    void controlRelay(String command);
+    RelayCommands commands;
+    void runOnce();
 
     Controller *controller = nullptr;
 };
