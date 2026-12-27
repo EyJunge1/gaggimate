@@ -191,7 +191,7 @@ float SetupWizardPlugin::heaterTemp() const {
 
 float SetupWizardPlugin::heaterTarget() const {
     if (controller->getSystemInfo().capabilities.dualBoiler)
-        return controller->getProfileManager()->getSelectedProfile().temperature;
+        return controller->getProfileManager()->getSelectedProfile()->temperature;
     return static_cast<float>(controller->getSettings().getTargetSteamTemp());
 }
 

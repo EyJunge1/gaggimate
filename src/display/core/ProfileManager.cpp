@@ -20,17 +20,19 @@ void ProfileManager::setup() {
     // burned a file handle. Reuse this snapshot for both the entry guard and
     // the migrate() call so we hit the FS as little as possible at boot.
     auto profiles = listProfiles();
+    Profile initial{};
     const bool needsMigrate = profiles.empty() || getFavoritedProfiles().empty() || _settings.getSelectedProfile() == "" ||
-                              !loadSelectedProfile(selectedProfile);
+                              !loadSelectedProfile(initial);
     if (needsMigrate) {
         migrate(profiles);
         // Reset before reload: parseProfile() appends to profile.phases. The
         // earlier loadSelectedProfile in `needsMigrate` may have pushed phases
         // before failing validation, leaving partial state that this reload
         // would double. Defensive — current paths almost never hit this.
-        selectedProfile = Profile{};
-        loadSelectedProfile(selectedProfile);
+        initial = Profile{};
+        loadSelectedProfile(initial);
     }
+    selectedProfile.replace(std::move(initial));
     ensureSystemProfiles();
     _settings.setFavoritedProfiles(getFavoritedProfiles(true));
 
@@ -228,10 +230,6 @@ bool ProfileManager::saveProfile(Profile &profile) {
     ok = ok && (_fs->rename(tmpPath, path) || (_fs->remove(path) && _fs->rename(tmpPath, path)));
     if (!ok && _fs->exists(path)) // keep the temp file if the old profile is already gone
         _fs->remove(tmpPath);
-    if (profile.id == selectedProfile.id) {
-        selectedProfile = Profile{};
-        loadSelectedProfile(selectedProfile);
-    }
     selectProfile(_settings.getSelectedProfile());
     _plugin_manager->trigger("profiles:profile:save", "id", profile.id);
     if (isNew) {
@@ -313,14 +311,15 @@ bool ProfileManager::selectProfile(const String &uuid) {
         return false;
     }
     ESP_LOGI("ProfileManager", "Selecting profile %s", uuid.c_str());
-    _settings.setSelectedProfile(uuid);
-    selectedProfile = std::move(profile);
-    selectedProfile.selected = true;
+    profile.selected = true;
+    {
+        std::lock_guard<std::mutex> guard(selectionMutex);
+        _settings.setSelectedProfile(uuid);
+        selectedProfile.replace(std::move(profile));
+    }
     _plugin_manager->trigger("profiles:profile:select", "id", uuid);
     return true;
 }
-
-Profile &ProfileManager::getSelectedProfile() { return selectedProfile; }
 
 bool ProfileManager::loadSelectedProfile(Profile &outProfile) { return loadProfile(_settings.getSelectedProfile(), outProfile); }
 

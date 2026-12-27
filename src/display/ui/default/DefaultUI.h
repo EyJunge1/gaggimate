@@ -104,13 +104,13 @@ class DefaultUI {
     bool gaugeSetpointsInside = false;
     void positionMenuIcon(lv_obj_t *obj, int angle, int radius);
 
-    void updateState();
-    bool isChartShot();
+    void updateState(const Profile *snapshot);
+    bool isChartShot(const Profile *snapshot);
     void updateSystemStatus();
     void updateWarnings();
-    void updateProfileInfo();
+    void updateProfileInfo(const Profile *snapshot);
     void updateBoiler();
-    void updateBrewProcess();
+    void updateBrewProcess(const Profile *snapshot);
     void updateMenuScreen();
 
     // Live shot chart on the status screen (GM-254)
@@ -199,7 +199,7 @@ class DefaultUI {
     int wifiConnected = false;
     int waitingForController = false;
     int dualBoiler = false;
-    int initialized = false;
+    std::atomic<bool> initialized{false};
     bool welcomeActive = false; // first-run welcome screen, shown until setup is done or skipped
     int grindAvailable = false;
 

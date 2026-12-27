@@ -2,6 +2,7 @@
 #ifndef PROFILEMANAGER_H
 #define PROFILEMANAGER_H
 #include "PluginManager.h"
+#include "ProfileSnapshot.h"
 #include <FS.h>
 #include <display/core/Settings.h>
 #include <display/core/utils.h>
@@ -31,7 +32,8 @@ class ProfileManager {
     // Reads and validates a profile image; returns its RGB565 pixels in PSRAM (caller frees) or nullptr.
     uint8_t *loadProfileImage(const String &uuid);
     bool selectProfile(const String &uuid);
-    Profile &getSelectedProfile();
+    std::shared_ptr<const Profile> getSelectedProfile() const { return selectedProfile.read(); }
+    template <class Edit> void updateSelectedProfile(Edit edit) { selectedProfile.update(edit); }
     bool loadSelectedProfile(Profile &outProfile);
     std::vector<String> getFavoritedProfiles(bool validate = false);
 
@@ -39,7 +41,8 @@ class ProfileManager {
     void removeFavoritedProfile(String id);
 
   private:
-    Profile selectedProfile{};
+    ProfileSnapshot<Profile> selectedProfile;
+    std::mutex selectionMutex;
     PluginManager *_plugin_manager;
     Settings &_settings;
     fs::FS *_fs;
