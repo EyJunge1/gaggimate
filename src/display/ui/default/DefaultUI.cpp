@@ -181,7 +181,7 @@ int16_t calculate_angle(int set_temp, int range, int offset) {
     return (percentage * ((double)range)) - range / 2 - offset;
 }
 
-void DefaultUI::reloadProfiles() { profileLoaded = 0; }
+void DefaultUI::reloadProfiles() { profileReloadPending = true; }
 
 DefaultUI::DefaultUI(Controller *controller, Driver *driver, PluginManager *pluginManager)
     : controller(controller), panelDriver(driver), pluginManager(pluginManager) {
@@ -362,8 +362,7 @@ void DefaultUI::loop() {
         rerender = true;
     }
 
-    if (rerender) {
-        rerender = false;
+    if (rerender.exchange(false)) {
         lastRender = now;
         applyTheme();
         if (controller->isErrorState()) {
@@ -429,7 +428,7 @@ void DefaultUI::loop() {
 }
 
 void DefaultUI::loopProfiles() {
-    if (!profileLoaded) {
+    if (profileReloadPending.exchange(false)) {
         // Build into locals and swap under the lock — the UI task reads these concurrently (GM-147).
         const auto favoritedIds = profileManager->getFavoritedProfiles();
         std::vector<String> ids;
@@ -465,7 +464,7 @@ void DefaultUI::loopProfiles() {
             currentProfileIdx = count == 0 ? 0 : std::min(currentProfileIdx, count - 1);
             profilesGeneration++;
         }
-        profileLoaded = 1;
+        rerender = true;
     }
     loadRequestedImage();
 }
@@ -529,7 +528,10 @@ void DefaultUI::changeBrewScreenMode(BrewScreenState state) {
 }
 
 void DefaultUI::onProfileSwitch() {
-    currentProfileIdx = 0;
+    {
+        std::lock_guard<std::mutex> guard(profilesMutex);
+        currentProfileIdx = 0;
+    }
     profileDetailsVisible = false;
     changeScreen(SCREEN_ID_NEW_PROFILE_SCREEN);
 }
@@ -544,6 +546,7 @@ void DefaultUI::onNextProfile() {
 }
 
 void DefaultUI::onPreviousProfile() {
+    std::lock_guard<std::mutex> guard(profilesMutex);
     if (currentProfileIdx > 0) {
         currentProfileIdx--;
         profileDetailsVisible = false;
@@ -788,7 +791,6 @@ void DefaultUI::updateState() {
     uiFlags.grind_volumetric(controller->isVolumetricAvailable() && settings.isVolumetricTarget());
     uiFlags.heating_flash(heatingFlash);
     uiFlags.temperature_stable(controller->getWarnings().isTemperatureStable());
-    uiFlags.has_prev_profile(currentProfileIdx > 0);
     uiFlags.brew_confirm_visible(brewConfirmVisible);
     uiFlags.profile_details_visible(profileDetailsVisible);
     const bool chartMode = settings.getStatusDisplayMode() == STATUS_DISPLAY_CHART && pressureAvailable && isChartShot();
@@ -799,10 +801,6 @@ void DefaultUI::updateState() {
         if (currentScreen == SCREEN_ID_STATUS_SCREEN && currentScreen == targetScreen)
             animateGaugeTicks(!chartMode, chartMode);
         tickChartMode = chartMode;
-    }
-    {
-        std::lock_guard<std::mutex> guard(profilesMutex);
-        uiFlags.has_next_profile(currentProfileIdx + 1 < static_cast<int>(favoritedProfileIds.size()));
     }
 }
 
@@ -910,6 +908,8 @@ void DefaultUI::updateProfileInfo() {
     bool selectedHasImage = false;
     {
         std::lock_guard<std::mutex> guard(profilesMutex);
+        uiFlags.has_prev_profile(currentProfileIdx > 0);
+        uiFlags.has_next_profile(currentProfileIdx + 1 < static_cast<int>(favoritedProfileIds.size()));
         // The profile task always puts the selected profile first.
         selectedHasImage = !favoritedProfileIds.empty() && favoritedProfileIds[0] == selected.id && favoritedHasImage[0];
         if (!favoritedProfiles.empty() && currentProfileIdx >= 0 &&

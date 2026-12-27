@@ -316,8 +316,14 @@ class Settings {
     bool isClock24hFormat() const { return clock24hFormat.get(); }
     String getSelectedProfile() const { return selectedProfile.get(); }
     String getStartupProfile() const { return startupProfile.get(); }
-    const std::vector<String> &getFavoritedProfiles() const { return favoritedProfiles.get(); }
-    std::vector<String> getProfileOrder() const { return profileOrder.get(); }
+    std::vector<String> getFavoritedProfiles() const {
+        std::lock_guard<std::mutex> guard(saveMutex);
+        return favoritedProfiles.get();
+    }
+    std::vector<String> getProfileOrder() const {
+        std::lock_guard<std::mutex> guard(saveMutex);
+        return profileOrder.get();
+    }
     int getMainBrightness() const { return mainBrightness.get(); }
     int getStandbyBrightness() const { return standbyBrightness.get(); }
     int getStandbyBrightnessTimeout() const { return standbyBrightnessTimeout.get(); }
@@ -492,7 +498,7 @@ class Settings {
     void setMinPumpPower(float minPumpPower);
 
   private:
-    std::mutex saveMutex;
+    mutable std::mutex saveMutex;
     Preferences preferences;
     PropertyRegistry registry; // must precede the properties, they register themselves here
 

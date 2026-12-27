@@ -206,7 +206,7 @@ class DefaultUI {
     // Seasonal flags
     int christmasMode = false;
 
-    bool rerender = false;
+    std::atomic<bool> rerender{false};
     bool touchFlushHeld = false;
     unsigned long lastRender = 0;
 
@@ -237,7 +237,7 @@ class DefaultUI {
 
     int profileDirty = 0;
     int currentProfileIdx = 0;
-    std::atomic<int> profileLoaded{0}; // cleared from event callbacks on arbitrary tasks
+    std::atomic<bool> profileReloadPending{true};
     // The profile task (core 0) rebuilds these while the UI task reads them (GM-147).
     std::mutex profilesMutex;
     std::vector<String> favoritedProfileIds;
