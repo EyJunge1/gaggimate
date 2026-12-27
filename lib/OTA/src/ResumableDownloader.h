@@ -63,7 +63,6 @@ class ResumableDownloader {
     size_t _received = 0;
     size_t _total = 0;
     int _attempts = 0;
-    bool _progressed = false; // the current attempt delivered at least one new byte
     int _lastReported = -1;
 };
 
