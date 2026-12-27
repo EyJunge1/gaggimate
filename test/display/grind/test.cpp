@@ -1,4 +1,7 @@
 #include <cassert>
+#include <display/plugins/RelayCommands.h>
+#define ESP_LOGE(...) ((void)0)
+constexpr int HTTP_CODE_OK = 200;
 #include <display/core/process/GrindProcess.h>
 #include <memory>
 #include <mutex>
@@ -28,7 +31,11 @@ struct HTTPClient {
     void setTimeout(int) {}
     int GET() {
         commands.push_back(url);
-        return failOn && url.find("On") != String::npos ? 500 : 200;
+        if (failOn && url.find("On") != String::npos) {
+            clockMs += 1600;
+            return 500;
+        }
+        return 200;
     }
     void end() {}
 };
@@ -38,13 +45,14 @@ constexpr int SG_MODE_OFF_ON = 1, SG_MODE_ON_OFF = 2;
 const String COMMAND_ON = "On", COMMAND_OFF = "Off";
 struct SmartGrindPlugin {
     Controller *controller;
-    mutex relayMutex;
+    RelayCommands commands;
     void start();
     void stop();
-    bool controlRelay(String);
+    void runOnce();
 };
 struct Controller {
     mutable recursive_mutex processMutex;
+    recursive_mutex &getProcessLock() { return processMutex; }
     Settings settings;
     Comms comms;
     SmartGrindPlugin relay{this};
@@ -92,6 +100,8 @@ int main() {
     clockMs = UINT32_MAX - 500;
     c.activateGrind();
     c.activateGrind();
+    assert(commands.empty());
+    c.relay.runOnce();
     assert(c.isGrindActive() && commands.size() == 1);
     c.currentProcess->updateVolume(10);
     clockMs += 1499;
@@ -102,9 +112,13 @@ int main() {
     assert(!c.currentProcess->isAltRelayActive());
     c.deactivateGrind();
     c.relay.start();
+    c.relay.runOnce();
+    c.relay.runOnce();
     assert(commands.size() == 2 && commands.back().find("Off") != String::npos);
     failOn = true;
     c.activateGrind();
+    c.relay.runOnce();
+    c.relay.runOnce();
     assert(!c.currentProcess && commands.size() == 4 && commands.back().find("Off") != String::npos);
     GrindProcess stuck(ProcessTarget::VOLUMETRIC, 0, 18);
     for (int i = 0; i < 300; ++i) {

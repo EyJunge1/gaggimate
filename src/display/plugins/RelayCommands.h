@@ -51,6 +51,11 @@ class RelayCommands {
         return cmd.generation == generation && now - requestedAt <= MaxAge;
     }
 
+    bool isCurrent(Command cmd) {
+        std::lock_guard<std::mutex> lock(mutex);
+        return cmd.generation == generation;
+    }
+
     void complete(Command cmd, bool ok, uint32_t now) {
         std::lock_guard<std::mutex> lock(mutex);
         if (offPending)

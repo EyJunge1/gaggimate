@@ -54,9 +54,9 @@ void SmartGrindPlugin::runOnce() {
         code = http.GET();
         http.end();
     }
-    const bool abortGrind = on && code != HTTP_CODE_OK && commands.validOn(cmd, millis());
     commands.complete(cmd, code == HTTP_CODE_OK, millis());
-    if (abortGrind)
+    // MaxAge limits sending ON, not how long a failed request can take.
+    if (on && code != HTTP_CODE_OK && commands.isCurrent(cmd))
         controller->deactivateGrind();
     if (code != HTTP_CODE_OK)
         ESP_LOGE("SmartGrind", "Relay %s failed: %d", on ? "ON" : "OFF", code);
