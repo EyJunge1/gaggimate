@@ -231,7 +231,7 @@ void WebSocketHandler::dispatchRequest(uint32_t cid, JsonDocument &doc) {
         handleProfileRequest(cid, doc);
     } else if (msgType == "req:ota-settings") {
         if (otaSettingsHandler)
-            otaSettingsHandler(doc);
+            otaSettingsHandler(cid, doc);
     } else if (msgType == "req:ota-start") {
         if (otaStartHandler)
             otaStartHandler(doc);

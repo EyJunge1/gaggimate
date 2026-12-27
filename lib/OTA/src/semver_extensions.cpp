@@ -5,6 +5,7 @@
 #include <sstream>
 #include <vector>
 
+#include "ReleaseVersion.h"
 #include "semver.h"
 
 using namespace std;
@@ -22,7 +23,7 @@ vector<string> split(const string &s, char delim) {
 }
 
 semver_t from_string(const string &version) {
-    if (version.empty()) {
+    if (!ota::validVersion(version)) {
         return {0, 0, 0, nullptr, nullptr};
     }
     auto numbers = split(version, '.');
