@@ -25,10 +25,8 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import okhttp3.OkHttpClient;
-import okhttp3.Request;
 import okhttp3.Response;
 import okhttp3.WebSocket;
-import okhttp3.WebSocketListener;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -42,7 +40,6 @@ public class MachineMonitorService extends Service {
     private static final int MONITOR_NOTIFICATION_ID = 1;
     // Gives the web UI time to close its own sockets first, so a machine never sees both.
     private static final long CONNECT_DELAY_MS = 1500;
-    private static final long MAX_RECONNECT_DELAY_MS = 30_000;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final List<Connection> connections = new ArrayList<>();
@@ -180,33 +177,17 @@ public class MachineMonitorService extends Service {
     }
 
     // One machine's socket with reconnect backoff; frames arrive sequentially on OkHttp's reader thread.
-    private final class Connection extends WebSocketListener {
-        private final String name;
-        private final String host;
+    private final class Connection extends MonitorSocket {
         private final MachineEventDetector detector;
-        private WebSocket socket;
-        private long reconnectDelay = 1000;
-        private boolean closed = false;
 
         Connection(String name, String host, Map<String, String> labels) {
-            this.name = name;
-            this.host = host;
-            this.detector = new MachineEventDetector(labels, (event, title, body) -> notifyEvent(name, event, title, body));
-        }
-
-        void connect() {
-            if (closed) return;
-            socket = client.newWebSocket(new Request.Builder().url("ws://" + host + "/ws").build(), this);
-        }
-
-        void close() {
-            closed = true;
-            if (socket != null) socket.close(1000, null);
+            super(MachineMonitorService.this.client, host, MachineMonitorService.this.handler::postDelayed);
+            detector = new MachineEventDetector(labels, (event, title, body) -> notifyEvent(name, event, title, body));
         }
 
         @Override
         public void onOpen(WebSocket webSocket, Response response) {
-            reconnectDelay = 1000;
+            super.onOpen(webSocket, response);
             detector.reset();
         }
 
@@ -218,22 +199,6 @@ public class MachineMonitorService extends Service {
             } catch (Exception ignored) {
                 // Malformed frame; skip it like the web UI does.
             }
-        }
-
-        @Override
-        public void onClosed(WebSocket webSocket, int code, String reason) {
-            scheduleReconnect();
-        }
-
-        @Override
-        public void onFailure(WebSocket webSocket, Throwable t, Response response) {
-            scheduleReconnect();
-        }
-
-        private void scheduleReconnect() {
-            if (closed) return;
-            handler.postDelayed(this::connect, reconnectDelay);
-            reconnectDelay = Math.min(reconnectDelay * 2, MAX_RECONNECT_DELAY_MS);
         }
     }
 }
