@@ -1,3 +1,4 @@
+import { observeChartResize } from './observeChartResize.js';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { Chart } from 'chart.js';
 import annotationPlugin from 'chartjs-plugin-annotation';
@@ -88,32 +89,7 @@ export function ChartComponent({ data, className, chartClassName, style }) {
       chart.update('none'); // Use 'none' mode for better performance
     };
 
-    // Add event listeners for different orientation change scenarios
-    window.addEventListener('resize', handleResize);
-
-    // iOS PWA specific: orientationchange event
-    const handleOrientationChange = () => {
-      // Use a small delay to ensure the orientation change is complete
-      setTimeout(handleResize, 100);
-    };
-    window.addEventListener('orientationchange', handleOrientationChange);
-
-    // iOS PWA specific: visualViewport change (for newer iOS versions)
-    if (window.visualViewport) {
-      window.visualViewport.addEventListener('resize', handleResize);
-    }
-
-    // Initial call to ensure correct sizing
-    handleResize();
-
-    // Cleanup
-    return () => {
-      window.removeEventListener('resize', handleResize);
-      window.removeEventListener('orientationchange', handleOrientationChange);
-      if (window.visualViewport) {
-        window.visualViewport.removeEventListener('resize', handleResize);
-      }
-    };
+    return observeChartResize(window, handleResize);
   }, [chart]);
 
   return (

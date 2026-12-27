@@ -16,36 +16,57 @@ export const discoveredMachines = /* @__PURE__ */ signal([]);
 export const discoveryAvailable = /* @__PURE__ */ signal(true);
 
 let listeners = [];
+let generation = 0;
+let pending = Promise.resolve();
 
-export async function startDiscovery() {
-  await loadPlugin();
-  await stopDiscovery();
-  discoveredMachines.value = [];
-  try {
-    listeners = await Promise.all([
-      MachineDiscovery.addListener('machineFound', machine => {
-        discoveredMachines.value = [
-          ...discoveredMachines.value.filter(m => m.name !== machine.name),
-          machine,
-        ];
-      }),
-      MachineDiscovery.addListener('machineLost', ({ name }) => {
-        discoveredMachines.value = discoveredMachines.value.filter(m => m.name !== name);
-      }),
-    ]);
-    await MachineDiscovery.start();
-  } catch {
-    discoveryAvailable.value = false;
-  }
-}
-
-export async function stopDiscovery() {
+async function cleanup() {
+  await Promise.allSettled(listeners.splice(0).map(async listener => listener.remove()));
   if (!MachineDiscovery) return;
-  await Promise.all(listeners.map(listener => listener.remove()));
-  listeners = [];
   try {
     await MachineDiscovery.stop();
   } catch {
     // Not running or unavailable on this platform.
   }
+}
+
+export function startDiscovery() {
+  const session = ++generation;
+  discoveredMachines.value = [];
+  pending = pending.then(async () => {
+    try {
+      await cleanup();
+      if (session !== generation) return;
+      await loadPlugin();
+      if (session !== generation) return;
+      listeners.push(
+        await MachineDiscovery.addListener('machineFound', machine => {
+          if (session !== generation) return;
+          discoveredMachines.value = [
+            ...discoveredMachines.value.filter(m => m.name !== machine.name),
+            machine,
+          ];
+        }),
+      );
+      if (session !== generation) return;
+      listeners.push(
+        await MachineDiscovery.addListener('machineLost', ({ name }) => {
+          if (session !== generation) return;
+          discoveredMachines.value = discoveredMachines.value.filter(m => m.name !== name);
+        }),
+      );
+      if (session !== generation) return;
+      await MachineDiscovery.start();
+      if (session === generation) discoveryAvailable.value = true;
+    } catch {
+      await cleanup();
+      if (session === generation) discoveryAvailable.value = false;
+    }
+  });
+  return pending;
+}
+
+export function stopDiscovery() {
+  ++generation;
+  pending = pending.then(cleanup);
+  return pending;
 }

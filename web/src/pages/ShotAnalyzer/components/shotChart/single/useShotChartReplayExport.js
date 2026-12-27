@@ -6,6 +6,7 @@
  * the component can stay focused on chart orchestration and rendering.
  */
 
+import { advanceReplayDataset } from '../helpers/chartReplay';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { t } from '@lingui/core/macro';
 import { downloadBlob } from '../../../../../utils/download';
@@ -76,31 +77,10 @@ function getNextExportFormat({
   return exportFormat;
 }
 
-function appendReplayChunk(activeData, frameChunk) {
-  if (!Array.isArray(frameChunk) || frameChunk.length === 0) return;
-  for (const point of frameChunk) {
-    if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) continue;
-    const lastPoint = activeData.at(-1);
-    if (lastPoint && lastPoint.x === point.x && lastPoint.y === point.y) continue;
-    activeData.push(point);
-  }
-}
-
-function applyReplayDatasetFrames(chart, replayDatasets, { endFrame, shouldReset, startFrame }) {
-  replayDatasets?.forEach((datasetMeta, datasetIndex) => {
-    const dataset = chart.data.datasets[datasetIndex];
-    if (!dataset || !datasetMeta) return;
-
-    if (shouldReset) {
-      datasetMeta.activeData.length = 0;
-      dataset.data = datasetMeta.activeData;
-    } else if (dataset.data !== datasetMeta.activeData) {
-      dataset.data = datasetMeta.activeData;
-    }
-
-    for (let currentFrame = startFrame; currentFrame <= endFrame; currentFrame++) {
-      appendReplayChunk(datasetMeta.activeData, datasetMeta.frameChunks[currentFrame]);
-    }
+function applyReplayDatasetFrames(chart, replayDatasets, time, reset) {
+  replayDatasets.forEach((meta, index) => {
+    const dataset = chart.data.datasets[index];
+    if (dataset) dataset.data = advanceReplayDataset(meta, time, reset);
   });
 }
 
@@ -300,15 +280,10 @@ export function useShotChartReplayExport({
           Math.min(runtime.totalDurationSec, clampedFrameIndex * frameDurationSec);
     const shouldReset =
       options.forceReset === true || clampedFrameIndex < replayLastAppliedFrameRef.current;
-    const startFrame = shouldReset ? 0 : replayLastAppliedFrameRef.current + 1;
-
-    const frameOptions = {
-      endFrame: clampedFrameIndex,
-      shouldReset,
-      startFrame,
-    };
-    applyReplayDatasetFrames(mainChart, runtime.mainReplayDatasets, frameOptions);
-    applyReplayDatasetFrames(tempChart, runtime.tempReplayDatasets, frameOptions);
+    runtime.prepareDatasets();
+    const time = clampedFrameIndex < 0 ? -Infinity : replayRevealX;
+    applyReplayDatasetFrames(mainChart, runtime.mainReplayDatasets, time, shouldReset);
+    applyReplayDatasetFrames(tempChart, runtime.tempReplayDatasets, time, shouldReset);
     updateReplayAnnotations(
       mainChart,
       runtime.mainAnnotationMeta,
@@ -664,7 +639,7 @@ export function useShotChartReplayExport({
       });
 
       setReplayExportStatusSafely({ status: 'downloading', error: null });
-      downloadBlob(
+      await downloadBlob(
         blob,
         buildReplayExportFilename(shotData, exportConfig.includeLegend, exportConfig.exportFormat),
       );
@@ -719,7 +694,7 @@ export function useShotChartReplayExport({
         signal: abortController.signal,
       });
       setReplayExportStatusSafely({ status: 'downloading', error: null });
-      downloadBlob(blob, buildReplayImageFilename(shotData, exportConfig.includeLegend));
+      await downloadBlob(blob, buildReplayImageFilename(shotData, exportConfig.includeLegend));
       restoreReplayVisualSnapshot(visualSnapshot);
       setReplayExportStatusSafely({ status: 'idle', error: null });
     } catch (error) {

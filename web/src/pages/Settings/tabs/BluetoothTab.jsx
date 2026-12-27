@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'preact/hooks';
+import { useScaleData } from './useScaleData.js';
 import { useQuery } from 'preact-fetching';
 import { Trans, useLingui } from '@lingui/react/macro';
 import { msg } from '@lingui/core/macro';
@@ -50,7 +51,6 @@ function batteryColorClass(pct) {
 export function BluetoothTab() {
   const { t, i18n } = useLingui();
   const [key, setKey] = useState(0);
-  const [scaleData, setScaleData] = useState([]);
   const [connectingUuid, setConnectingUuid] = useState(null);
   const [forgettingUuid, setForgettingUuid] = useState(null);
   const mode = machine.value.status.mode;
@@ -67,7 +67,7 @@ export function BluetoothTab() {
   const {
     isLoading,
     isError,
-    data: fetchedScales = [],
+    data: fetchedScales,
   } = useQuery(`scales-${key}`, () => fetchJson('/api/scales/list'));
 
   const {
@@ -76,28 +76,7 @@ export function BluetoothTab() {
     data: connectedScale,
   } = useQuery(`scale-info-${key}`, () => fetchJson('/api/scales/info'));
 
-  useEffect(() => {
-    if (!connectedScale) {
-      return;
-    }
-    if (connectedScale.connected) {
-      setScaleData([{ ...connectedScale, saved: true }]);
-      return;
-    }
-    const saved = connectedScale.saved;
-    const scales = fetchedScales.map(scale => ({ ...scale, saved: scale.uuid === saved }));
-    if (saved && !scales.some(scale => scale.saved)) {
-      // Saved but not advertising: keep it listed so it can still be forgotten.
-      scales.push({
-        uuid: saved,
-        name: connectedScale.savedName || '',
-        saved: true,
-        outOfRange: true,
-      });
-    }
-    scales.sort((a, b) => Number(b.saved) - Number(a.saved));
-    setScaleData(scales);
-  }, [connectedScale, fetchedScales]);
+  const scaleData = useScaleData(connectedScale, fetchedScales);
 
   // Refresh the list as soon as the firmware closes the scan window.
   const wasScanning = useRef(isScanning);

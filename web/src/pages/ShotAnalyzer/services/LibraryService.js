@@ -202,11 +202,7 @@ class LibraryService {
    */
   async getBrowserShots() {
     try {
-      const shots = await Promise.resolve(indexedDBService.getAllShots());
-      return shots.map(shot => ({
-        ...shot,
-        storageKey: shot.storageKey || shot.name || String(shot.id || ''),
-      }));
+      return await indexedDBService.getShotMetadata();
     } catch (error) {
       console.error('Failed to load browser shots:', error);
       return [];
@@ -411,13 +407,15 @@ class LibraryService {
       }
     } else if (isShot) {
       // BROWSER EXPORT:
-      // Just clean up our internal tags
-      const exportShot = { ...(item.data || item) };
+      const shotNotesKey = getShotStorageKey(item);
+      const fullShot = Array.isArray(item.samples)
+        ? item
+        : await this.loadShot(shotNotesKey, 'browser');
+      const exportShot = { ...(fullShot.data || fullShot) };
       delete exportShot.source;
       delete exportShot.uploadedAt;
 
-      const shotNotesKey = getShotStorageKey(item);
-      const notes = await notesService.loadNotes(shotNotesKey, 'browser');
+      const notes = await notesService.loadNotes(shotNotesKey, item.source || 'browser');
       exportData = buildHistoryLikeShotExport(exportShot, item, notes);
     } else {
       const rawProfile = item.data || item;
@@ -444,7 +442,6 @@ class LibraryService {
       await this.apiService.request({ tp: 'req:history:delete', id });
     } else {
       await indexedDBService.deleteShot(id);
-      await indexedDBService.deleteNotes(String(id));
     }
   }
 

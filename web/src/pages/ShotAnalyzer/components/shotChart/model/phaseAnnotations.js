@@ -106,45 +106,13 @@ function normalizePhaseNameKey(value) {
 }
 
 function buildPhaseNumberResolver(results) {
-  const resultPhases = Array.isArray(results?.phases) ? results.phases : [];
-  const isProfileOrdered = resultPhases.some(phase => phase?.profilePhase || phase?.skipped);
-
-  if (!isProfileOrdered) {
-    return (rawPhaseNumber, fallbackIndex = 0) =>
-      getZeroBasedPhaseNumber(rawPhaseNumber, fallbackIndex);
-  }
-
-  const byName = new Map();
-  const rawCounts = new Map();
-  const rawToProfileIndex = new Map();
-
-  resultPhases.forEach((phase, profileIndex) => {
-    [phase?.profilePhase?.name, phase?.displayName, phase?.name].forEach(name => {
-      const key = normalizePhaseNameKey(name);
-      if (key && !byName.has(key)) byName.set(key, profileIndex);
-    });
-
-    const rawNumber = Number(phase?.number);
-    if (Number.isFinite(rawNumber)) {
-      rawCounts.set(rawNumber, (rawCounts.get(rawNumber) || 0) + 1);
-      rawToProfileIndex.set(rawNumber, profileIndex);
-    }
-  });
-
-  rawCounts.forEach((count, rawNumber) => {
-    if (count > 1) rawToProfileIndex.delete(rawNumber);
-  });
-
-  return (rawPhaseNumber, fallbackIndex = 0, phaseName = null) => {
-    const nameKey = normalizePhaseNameKey(phaseName);
-    if (nameKey && byName.has(nameKey)) return byName.get(nameKey);
-
-    const numericPhaseNumber = Number(rawPhaseNumber);
-    if (Number.isFinite(numericPhaseNumber) && rawToProfileIndex.has(numericPhaseNumber)) {
-      return rawToProfileIndex.get(numericPhaseNumber);
-    }
-
-    return getZeroBasedPhaseNumber(rawPhaseNumber, fallbackIndex);
+  const phases = Array.isArray(results?.phases) ? results.phases : [];
+  const ordered = phases.some(p => p.profilePhase || p.skipped || p.profilePhaseIndex != null);
+  return (phaseNumber, fallbackIndex = 0, phaseName = null) => {
+    const phase = findResultPhaseForTransition(results, { phaseNumber, phaseName });
+    if (phase?.profilePhaseIndex != null) return phase.profilePhaseIndex;
+    if (phase && ordered) return phases.indexOf(phase);
+    return getZeroBasedPhaseNumber(phaseNumber ?? fallbackIndex, fallbackIndex);
   };
 }
 
@@ -182,12 +150,12 @@ function getShiftedScaleValue(context, scaleId, value, pixelOffset) {
   return scale.getValueForPixel(pixel + pixelOffset);
 }
 
-function buildPhaseNameCache(shotData) {
+function buildPhaseNameCache(shotData, resolvePhaseNumber) {
   const phaseNameCache = new Map();
   if (!Array.isArray(shotData?.phaseTransitions)) return phaseNameCache;
 
   shotData.phaseTransitions.forEach(transition => {
-    const zeroBased = getZeroBasedPhaseNumber(transition.phaseNumber, 0);
+    const zeroBased = resolvePhaseNumber(transition.phaseNumber, 0, transition.phaseName);
     if (!phaseNameCache.has(zeroBased) && transition.phaseName) {
       phaseNameCache.set(zeroBased, transition.phaseName);
     }
@@ -221,18 +189,21 @@ function getResultPhaseNameKeys(phase) {
   return [phase?.profilePhase?.name, phase?.displayName, phase?.name].map(normalizePhaseNameKey);
 }
 
-function findResultPhaseForTransition(results, transition) {
-  const transitionNameKey = normalizePhaseNameKey(transition?.phaseName);
-  const resultPhases = Array.isArray(results?.phases) ? results.phases : [];
-
-  if (transitionNameKey) {
-    const phaseByName = resultPhases.find(phase =>
-      getResultPhaseNameKeys(phase).includes(transitionNameKey),
+export function findResultPhaseForTransition(results, transition) {
+  const phases = Array.isArray(results?.phases) ? results.phases : [];
+  const number = transition?.phaseNumber;
+  if (number != null) {
+    const numbered = phases.filter(p => !p.skipped && String(p.number) === String(number));
+    if (numbered.length === 1) return numbered[0];
+    const indexed = phases.filter(
+      p => !p.skipped && p.profilePhaseIndex != null && p.profilePhaseIndex === Number(number),
     );
-    if (phaseByName) return phaseByName;
+    if (indexed.length === 1) return indexed[0];
   }
-
-  return resultPhases.find(phase => String(phase.number) === String(transition?.phaseNumber));
+  const key = normalizePhaseNameKey(transition?.phaseName);
+  if (!key) return;
+  const named = phases.filter(p => getResultPhaseNameKeys(p).includes(key));
+  if (named.length === 1 && !named[0].skipped) return named[0];
 }
 
 function getMaxPressure(samples) {
@@ -600,18 +571,22 @@ function resolveFinalStopAnnotationContext({ maxTime, resolvePhaseNumber, result
   const isWeightStop = isWeightType(exitType);
   const lastPhaseStopSample = getLastPhaseStopSample(samples);
   const stopTimeMs = Number(lastPhaseStopSample?.t);
-  const stopTimeSec = isWeightStop && Number.isFinite(stopTimeMs) ? stopTimeMs / 1000 : maxTime;
-  const refSample = isWeightStop ? lastPhaseStopSample : samples.at(-1) || null;
+  const tailStart = samples.find(sample => sample.systemInfo?.extendedRecording);
+  const brewEnd = Number.isFinite(tailStart?.t) ? tailStart.t / 1000 : maxTime;
+  const stopTimeSec = isWeightStop && Number.isFinite(stopTimeMs) ? stopTimeMs / 1000 : brewEnd;
+  const refSample = lastPhaseStopSample;
   const position = getStopPosition({
     exitType,
     stopSample: refSample,
     samples,
   });
-  const lastPhaseNum = resolvePhaseNumber(
-    lastPhase.number,
-    resultPhases.length - 1,
-    lastPhase.profilePhase?.name || lastPhase.displayName || lastPhase.name,
-  );
+  const lastPhaseNum =
+    lastPhase.profilePhaseIndex ??
+    resolvePhaseNumber(
+      lastPhase.number,
+      resultPhases.length - 1,
+      lastPhase.profilePhase?.name || lastPhase.displayName || lastPhase.name,
+    );
 
   return {
     exitType,
@@ -682,11 +657,13 @@ export function buildPhaseOverviewRows({ shotData, results }) {
     const resolvePhaseNumber = buildPhaseNumberResolver(results);
 
     return resultPhases.map((phase, index) => {
-      const zeroBasedPhaseNumber = resolvePhaseNumber(
-        phase?.number,
-        index,
-        phase?.profilePhase?.name || phase?.displayName || phase?.name,
-      );
+      const zeroBasedPhaseNumber =
+        phase.profilePhaseIndex ??
+        resolvePhaseNumber(
+          phase?.number,
+          index,
+          phase?.profilePhase?.name || phase?.displayName || phase?.name,
+        );
       const { skipNotice, stopReason } = getDisplayStopReasonParts(phase?.exit?.reason);
 
       return {
@@ -758,7 +735,7 @@ export function buildPhaseAnnotations({
     Array.isArray(shotData?.phaseTransitions) && shotData.phaseTransitions.length > 0;
   if (!hasPhaseTransitions) return phaseAnnotations;
 
-  const phaseNameCache = buildPhaseNameCache(shotData);
+  const phaseNameCache = buildPhaseNameCache(shotData, resolvePhaseNumber);
   const getPhaseLabel = zeroBasedNum =>
     usePhaseNumbers
       ? String(zeroBasedNum + 1)

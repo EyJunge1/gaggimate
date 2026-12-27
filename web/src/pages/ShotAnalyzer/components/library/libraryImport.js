@@ -21,9 +21,10 @@ function mergeImportOutcome(target, source) {
     target.blockedSecondaryProfileImport || source.blockedSecondaryProfileImport;
 }
 
-async function buildImportedShot({ data, file, importMode }) {
+export async function buildImportedShot({ data, file, importMode }) {
   const source = importMode === 'browser' ? 'browser' : 'temp';
-  const storageKey = file.name;
+  // randomUUID is unavailable on the controller's HTTP origin.
+  const storageKey = `import:${  crypto.getRandomValues(new Uint32Array(4)).join('-')}`;
   let notesWithId = null;
   const importedNotes = data.notes;
   const shotData = { ...data };
@@ -31,7 +32,7 @@ async function buildImportedShot({ data, file, importMode }) {
 
   const shot = {
     ...shotData,
-    id: String(shotData.id ?? storageKey),
+    id: String(shotData.id ?? file.name),
     name: file.name,
     storageKey,
     data: shotData,

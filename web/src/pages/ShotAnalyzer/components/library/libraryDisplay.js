@@ -357,8 +357,8 @@ export function getShotPinToggleBucketKey({
   return (shotsPinnedFirst && getPinnedShotBucketKey(item)) || getEffectiveShotPinBucketKey(item);
 }
 
-export async function deleteLibraryItem(item) {
-  if (item.duration !== undefined || item.samples) {
+export async function deleteLibraryItem(item, isShot) {
+  if (isShot) {
     await libraryService.deleteShot(getShotStorageKey(item), item.source);
     return;
   }

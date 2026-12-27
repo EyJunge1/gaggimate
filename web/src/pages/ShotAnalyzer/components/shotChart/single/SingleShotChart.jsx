@@ -632,10 +632,8 @@ export function SingleShotChart({ shotData, profileData, results, desktopCardHei
       tempChart,
     });
 
-    // Build the transformed replay model once per chart build so playback only
-    // appends precomputed frame chunks instead of reparsing sample data live.
     chartLifecycle.replayRuntimeRef.current = {
-      sampleTimesSec: [...model.sampleTimesSec],
+      sampleTimesSec: model.sampleTimesSec,
       shotStartSec: model.shotStartSec,
       maxTime: model.maxTime,
       ...buildShotChartReplayModel({

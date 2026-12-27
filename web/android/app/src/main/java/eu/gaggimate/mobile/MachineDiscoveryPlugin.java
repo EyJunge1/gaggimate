@@ -11,7 +11,6 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayDeque;
 import java.util.Map;
 
 // Browses the local network for GaggiMates advertising _gaggimate._tcp (see mDNSPlugin.cpp).
@@ -23,24 +22,31 @@ public class MachineDiscoveryPlugin extends Plugin {
     private NsdManager nsd;
     private NsdManager.DiscoveryListener discoveryListener;
     // Before API 34 NsdManager resolves one service at a time, so resolves are queued.
-    private final ArrayDeque<NsdServiceInfo> resolveQueue = new ArrayDeque<>();
-    private boolean resolving = false;
+    private final DiscoveryQueue<NsdServiceInfo> queue = new DiscoveryQueue<>();
 
     @PluginMethod
-    public void start(PluginCall call) {
+    public synchronized void start(PluginCall call) {
         stopDiscovery();
         nsd = (NsdManager) getContext().getSystemService(Context.NSD_SERVICE);
         discoveryListener = new NsdManager.DiscoveryListener() {
             @Override
             public void onServiceFound(NsdServiceInfo info) {
-                enqueueResolve(info);
+                synchronized (MachineDiscoveryPlugin.this) {
+                    if (discoveryListener != this) return;
+                    queue.found(info.getServiceName(), info);
+                    resolveNext();
+                }
             }
 
             @Override
             public void onServiceLost(NsdServiceInfo info) {
-                JSObject machine = new JSObject();
-                machine.put("name", info.getServiceName());
-                notifyListeners("machineLost", machine);
+                synchronized (MachineDiscoveryPlugin.this) {
+                    if (discoveryListener != this) return;
+                    queue.lost(info.getServiceName());
+                    JSObject machine = new JSObject();
+                    machine.put("name", info.getServiceName());
+                    notifyListeners("machineLost", machine);
+                }
             }
 
             @Override
@@ -70,7 +76,7 @@ public class MachineDiscoveryPlugin extends Plugin {
         stopDiscovery();
     }
 
-    private void stopDiscovery() {
+    private synchronized void stopDiscovery() {
         if (nsd != null && discoveryListener != null) {
             try {
                 nsd.stopServiceDiscovery(discoveryListener);
@@ -79,40 +85,28 @@ public class MachineDiscoveryPlugin extends Plugin {
             }
         }
         discoveryListener = null;
-        synchronized (resolveQueue) {
-            resolveQueue.clear();
-        }
-    }
-
-    private void enqueueResolve(NsdServiceInfo info) {
-        synchronized (resolveQueue) {
-            resolveQueue.add(info);
-            if (resolving) return;
-            resolving = true;
-        }
-        resolveNext();
+        queue.clear();
     }
 
     @SuppressWarnings("deprecation")
     private void resolveNext() {
-        NsdServiceInfo next;
-        synchronized (resolveQueue) {
-            next = resolveQueue.poll();
-            if (next == null || nsd == null) {
-                resolving = false;
-                return;
-            }
-        }
+        NsdServiceInfo next = queue.next();
+        if (next == null) return;
         nsd.resolveService(next, new NsdManager.ResolveListener() {
             @Override
             public void onServiceResolved(NsdServiceInfo info) {
-                notifyListeners("machineFound", toMachine(info));
-                resolveNext();
+                synchronized (MachineDiscoveryPlugin.this) {
+                    if (queue.complete()) notifyListeners("machineFound", toMachine(info));
+                    resolveNext();
+                }
             }
 
             @Override
             public void onResolveFailed(NsdServiceInfo info, int errorCode) {
-                resolveNext();
+                synchronized (MachineDiscoveryPlugin.this) {
+                    queue.complete();
+                    resolveNext();
+                }
             }
         });
     }

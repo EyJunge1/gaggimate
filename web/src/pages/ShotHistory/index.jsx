@@ -36,7 +36,7 @@ import { faTrashCan } from '@fortawesome/free-solid-svg-icons/faTrashCan';
 import { faFileExport } from '@fortawesome/free-solid-svg-icons/faFileExport';
 import { faFilterCircleXmark } from '@fortawesome/free-solid-svg-icons/faFilterCircleXmark';
 import { Tooltip } from '../../components/Tooltip.jsx';
-import { downloadJson } from '../../utils/download.js';
+import { downloadJson, reportDownloadError } from '../../utils/download.js';
 import { toExportShot } from './exportShot.js';
 import ConfirmDeleteModal from './ConfirmDeleteModal.jsx';
 
@@ -336,10 +336,15 @@ export function ShotHistory() {
       return;
     }
     const day = new Date().toISOString().slice(0, 10);
-    void downloadJson(
-      { exportedAt: new Date().toISOString(), count: exported.length, shots: exported },
-      `shot-history-export-${day}.json`,
-    );
+    try {
+      await downloadJson(
+        { exportedAt: new Date().toISOString(), count: exported.length, shots: exported },
+        `shot-history-export-${day}.json`,
+      );
+    } catch (error) {
+      reportDownloadError(error);
+      return;
+    }
     if (failed > 0) {
       alert(t`Exported ${exported.length} of ${targets.length} shots (${failed} failed).`);
     }

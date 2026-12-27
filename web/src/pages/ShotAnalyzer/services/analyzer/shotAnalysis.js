@@ -88,23 +88,18 @@ function getAverageDelaySettings({ delayTotals, isAutoAdjusted, scaleDelayMs, se
   return { avgScaleDelay, avgSensorDelay };
 }
 
-function getDelayReviewSummary(analyzedPhases) {
-  const delayReviewPhases = analyzedPhases
-    .map((phase, idx) => ({ ...phase, tablePhaseNumber: idx + 1 }))
-    .filter(phase => phase.delayReviewHint);
-  const primaryDelayReview =
-    delayReviewPhases.length > 0
-      ? [...delayReviewPhases].sort((a, b) => (b.delayReviewMs || 0) - (a.delayReviewMs || 0))[0]
-      : null;
-  const hideLastPhaseDelayReview = primaryDelayReview?.tablePhaseNumber === analyzedPhases.length;
-  const shouldExposeDelayReview = Boolean(primaryDelayReview) && !hideLastPhaseDelayReview;
-  const delayReviewPhaseNumber = shouldExposeDelayReview
-    ? primaryDelayReview.tablePhaseNumber
-    : null;
-  const delayReviewMs = shouldExposeDelayReview ? primaryDelayReview.delayReviewMs : null;
-
+export function getDelayReviewSummary(analyzedPhases) {
+  let delayReviewPhaseNumber = null;
+  let delayReviewMs = null;
+  analyzedPhases.forEach((phase, index) => {
+    if (phase.skipped || phase.isFinalExecuted || !phase.delayReviewHint) return;
+    if (delayReviewPhaseNumber === null || (phase.delayReviewMs || 0) > (delayReviewMs || 0)) {
+      delayReviewPhaseNumber = index + 1;
+      delayReviewMs = phase.delayReviewMs;
+    }
+  });
   return {
-    delayReviewHint: shouldExposeDelayReview,
+    delayReviewHint: delayReviewPhaseNumber !== null,
     delayReviewPhaseNumber,
     delayReviewMs,
     delayReviewMessage: getDelayReviewMessage(delayReviewPhaseNumber, delayReviewMs),
@@ -151,6 +146,9 @@ export function calculateShotMetrics(shotData, rawProfileData, settings) {
   const debugEnabled = isAnalyzerDebugEnabled();
   const gSamples = shotData.samples;
   const globalStartTime = gSamples[0].t;
+  const tailIndex = gSamples.findIndex(sample => sample.systemInfo?.extendedRecording);
+  const brewSamples = tailIndex > 0 ? gSamples.slice(0, tailIndex) : gSamples;
+  const closingSample = tailIndex > 0 ? gSamples[tailIndex] : null;
   const pumpedWaterSource = createPumpedWaterSource(gSamples);
 
   // --- 1. PHASE SEPARATION ---
@@ -174,15 +172,19 @@ export function calculateShotMetrics(shotData, rawProfileData, settings) {
   const finalExitReasonCode = normalizePhaseExitReasonCode(shotData.finalExitReason);
   const finalExitReasonLabel = getPhaseExitReasonLabel(finalExitReasonCode);
 
-  const globalScaleLost = isBrewByWeight && getBluetoothScaleConnectionState(gSamples).scaleLost;
-  const { hasSlowSampleInterval, maxSampleIntervalMs } = getSlowSampleIntervalSummary(gSamples);
+  const globalScaleLost = isBrewByWeight && getBluetoothScaleConnectionState(brewSamples).scaleLost;
+  const { hasSlowSampleInterval, maxSampleIntervalMs } = getSlowSampleIntervalSummary(brewSamples);
 
   // --- 3. GLOBAL TOTALS ---
   // The first extended sample marks the start of post-stop recording.
-  const brewEndSample =
-    gSamples.find(sample => sample.systemInfo?.extendedRecording) || gSamples.at(-1);
+  const brewEndSample = closingSample || gSamples.at(-1);
   const gDuration = (brewEndSample.t - gSamples[0].t) / 1000;
-  const gWater = calculatePumpedWater(gSamples, gSamples.length - 1, null, pumpedWaterSource);
+  const gWater = calculatePumpedWater(
+    brewSamples,
+    brewSamples.length - 1,
+    closingSample,
+    pumpedWaterSource,
+  );
   const gWeightSamples = getFinalWeightSamples(gSamples);
   const gWeight = (getFinalWeightSample(gSamples) || gSamples.at(-1)).v;
 
@@ -251,23 +253,23 @@ export function calculateShotMetrics(shotData, rawProfileData, settings) {
   });
 
   // --- 5. TOTAL STATS ---
-  const finalSysInfo = gSamples.at(-1).systemInfo || {};
+  const finalSysInfo = brewSamples.at(-1).systemInfo || {};
 
   const totalStats = {
     duration: gDuration,
     water: gWater,
     weight: gWeight,
-    p: getMetricStats(gSamples, 'cp'),
-    tp: getMetricStats(gSamples, 'tp'),
-    f: getMetricStats(gSamples, 'fl'),
-    pf: getMetricStats(gSamples, 'pf'),
-    tf: getMetricStats(gSamples, 'tf'),
-    t: getMetricStats(gSamples, 'ct'),
-    tt: getMetricStats(gSamples, 'tt'),
+    p: getMetricStats(brewSamples, 'cp'),
+    tp: getMetricStats(brewSamples, 'tp'),
+    f: getMetricStats(brewSamples, 'fl'),
+    pf: getMetricStats(brewSamples, 'pf'),
+    tf: getMetricStats(brewSamples, 'tf'),
+    t: getMetricStats(brewSamples, 'ct'),
+    tt: getMetricStats(brewSamples, 'tt'),
     w: getMetricStats(gWeightSamples, 'v'),
-    wf: getMetricStats(gSamples, 'vf'),
-    pr: getNativePuckResistanceStats(gSamples),
-    lr: getLiquidResistanceStats(gSamples),
+    wf: getMetricStats(brewSamples, 'vf'),
+    pr: getNativePuckResistanceStats(brewSamples),
+    lr: getLiquidResistanceStats(brewSamples),
     sys_raw: finalSysInfo.raw,
     sys_shot_vol: finalSysInfo.shotStartedVolumetric,
     sys_curr_vol: finalSysInfo.currentlyVolumetric,

@@ -10,6 +10,6 @@ export async function exportLibraryItems(items) {
   if (files.length > 1) {
     await downloadJsonQueue(files);
   } else if (files[0]) {
-    downloadJson(files[0].json, files[0].filename);
+    await downloadJson(files[0].json, files[0].filename);
   }
 }
