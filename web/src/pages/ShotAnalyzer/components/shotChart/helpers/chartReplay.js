@@ -43,7 +43,7 @@ function clampReplayIndex(value, maxIndex) {
 function getReplayFrameIndex(xValue, shotStartSec, durationSec, frameCount) {
   if (frameCount <= 0 || durationSec <= 0) return 0;
   // Replay annotations are mapped onto the same normalized frame timeline as the
-  // dataset chunks so both appear in lockstep during playback/export.
+  // dataset samples so both appear in lockstep during playback/export.
   const progress = (xValue - shotStartSec) / durationSec;
   return clampReplayIndex(Math.floor(progress * frameCount), frameCount);
 }
@@ -53,75 +53,6 @@ function pushReplayPoint(points, point) {
   const lastPoint = points[points.length - 1];
   if (lastPoint && lastPoint.x === point.x && lastPoint.y === point.y) return;
   points.push(point);
-}
-
-function buildReplayBoundaryPoint(lastVisiblePoint, nextPoint, frameTime) {
-  if (lastVisiblePoint && nextPoint && nextPoint.x > lastVisiblePoint.x) {
-    // Interpolate the frame boundary so replay motion stays visually smooth even
-    // when several source samples fall between two replay frames.
-    const progress = (frameTime - lastVisiblePoint.x) / (nextPoint.x - lastVisiblePoint.x);
-    const clampedProgress = Math.max(0, Math.min(1, progress));
-    return {
-      x: frameTime,
-      y: lastVisiblePoint.y + (nextPoint.y - lastVisiblePoint.y) * clampedProgress,
-    };
-  }
-
-  if (lastVisiblePoint) {
-    return {
-      x: frameTime,
-      y: lastVisiblePoint.y,
-    };
-  }
-
-  if (nextPoint) {
-    return {
-      x: frameTime,
-      y: nextPoint.y,
-    };
-  }
-
-  return null;
-}
-
-function buildCarryReplayPoints(intervalPoints, frameBoundaryPoint) {
-  const points = [];
-  for (const point of intervalPoints) {
-    pushReplayPoint(points, point);
-  }
-
-  // Most datasets should simply grow forward over time. Appending the boundary
-  // point keeps the line continuous between frame buckets.
-  pushReplayPoint(points, frameBoundaryPoint);
-
-  return points;
-}
-
-function buildExtremaReplayPoints(intervalPoints, frameBoundaryPoint) {
-  const points = [];
-
-  if (intervalPoints.length > 0) {
-    let minIndex = 0;
-    let maxIndex = 0;
-    for (let i = 1; i < intervalPoints.length; i++) {
-      if (intervalPoints[i].y < intervalPoints[minIndex].y) minIndex = i;
-      if (intervalPoints[i].y > intervalPoints[maxIndex].y) maxIndex = i;
-    }
-
-    const candidateIndices = [0, minIndex, maxIndex, intervalPoints.length - 1]
-      .filter((value, index, values) => values.indexOf(value) === index)
-      .sort((a, b) => a - b);
-
-    // Preserve the first, last, and local extrema inside each frame bucket so
-    // spiky datasets do not flatten out when replay runs below raw sample rate.
-    for (const candidateIndex of candidateIndices) {
-      pushReplayPoint(points, intervalPoints[candidateIndex]);
-    }
-  }
-
-  pushReplayPoint(points, frameBoundaryPoint);
-
-  return points;
 }
 
 function getReplayDatasetStrategy(label) {
@@ -136,61 +67,60 @@ function getReplayDatasetStrategy(label) {
   }
 }
 
-function buildReplayDatasetMeta({
-  data,
-  label,
-  shotStartSec,
-  maxTime,
-  frameCount,
-  frameDurationSec,
-}) {
+function buildReplayDatasetMeta({ data, label }) {
   const fullData = Array.isArray(data)
-    ? data.filter(point => point && Number.isFinite(point.x) && Number.isFinite(point.y))
+    ? data.filter(p => Number.isFinite(p?.x) && Number.isFinite(p.y))
     : [];
-  const activeData = [];
-  const frameChunks = Array.from({ length: frameCount + 1 }, () => []);
-
-  if (!fullData.length) {
-    return { fullData, activeData, frameChunks };
-  }
-
-  const durationSec = Math.max(0, maxTime - shotStartSec);
-  const strategy = getReplayDatasetStrategy(label);
-  let pointCursor = 0;
-  let lastVisiblePoint = null;
-  let previousFrameTime = shotStartSec;
-
-  // Pre-slice every dataset into replay frame chunks once. Live replay can then
-  // append cheap immutable chunks instead of reprocessing the full series per frame.
-  for (let frameIndex = 0; frameIndex <= frameCount; frameIndex++) {
-    const frameTime = shotStartSec + Math.min(durationSec, frameIndex * frameDurationSec);
-    const intervalPoints = [];
-
-    while (pointCursor < fullData.length && fullData[pointCursor].x <= frameTime) {
-      const point = fullData[pointCursor];
-      if (frameIndex === 0 || point.x > previousFrameTime) {
-        intervalPoints.push(point);
-      }
-      lastVisiblePoint = point;
-      pointCursor += 1;
-    }
-
-    const nextPoint = pointCursor < fullData.length ? fullData[pointCursor] : null;
-    const frameBoundaryPoint = buildReplayBoundaryPoint(lastVisiblePoint, nextPoint, frameTime);
-
-    frameChunks[frameIndex] =
-      strategy === 'extrema'
-        ? buildExtremaReplayPoints(intervalPoints, frameBoundaryPoint)
-        : buildCarryReplayPoints(intervalPoints, frameBoundaryPoint);
-
-    previousFrameTime = frameTime;
-  }
-
   return {
     fullData,
-    activeData,
-    frameChunks,
+    activeData: [],
+    cursor: 0,
+    boundary: false,
+    extrema: getReplayDatasetStrategy(label) === 'extrema',
   };
+}
+
+export function advanceReplayDataset(meta, time, reset = false) {
+  const { activeData, fullData } = meta;
+  if (reset) {
+    activeData.length = 0;
+    meta.cursor = 0;
+  } else if (meta.boundary) activeData.pop();
+  meta.boundary = false;
+  // Consume only occupied intervals, retaining extrema even when playback skips frames.
+  while (meta.cursor < fullData.length && fullData[meta.cursor].x <= time) {
+    const first = meta.cursor++;
+    if (!meta.extrema) {
+      pushReplayPoint(activeData, fullData[first]);
+      continue;
+    }
+    let min = first,
+      max = first;
+    const bucket = meta.bucket(fullData[first]);
+    while (
+      meta.cursor < fullData.length &&
+      fullData[meta.cursor].x <= time &&
+      meta.bucket(fullData[meta.cursor]) === bucket
+    ) {
+      const i = meta.cursor++;
+      if (fullData[i].y < fullData[min].y) min = i;
+      if (fullData[i].y > fullData[max].y) max = i;
+    }
+    pushReplayPoint(activeData, fullData[first]);
+    pushReplayPoint(activeData, fullData[Math.min(min, max)]);
+    pushReplayPoint(activeData, fullData[Math.max(min, max)]);
+    pushReplayPoint(activeData, fullData[meta.cursor - 1]);
+  }
+  const left = fullData[meta.cursor - 1],
+    right = fullData[meta.cursor];
+  if (left && right && left.x < time && time < right.x) {
+    pushReplayPoint(activeData, {
+      x: time,
+      y: left.y + (right.y - left.y) * ((time - left.x) / (right.x - left.x)),
+    });
+    meta.boundary = true;
+  }
+  return activeData;
 }
 
 function buildReplayAnnotationMeta(annotations, shotStartSec, maxTime, frameCount) {
@@ -226,26 +156,13 @@ export function buildShotChartReplayModel({
   return {
     frameCount,
     totalDurationSec: durationSec,
-    mainReplayDatasets: (mainDatasets || []).map(dataset =>
-      buildReplayDatasetMeta({
-        data: dataset?.data,
-        label: dataset?.label,
-        shotStartSec,
-        maxTime,
-        frameCount,
-        frameDurationSec,
-      }),
-    ),
-    tempReplayDatasets: (tempDatasets || []).map(dataset =>
-      buildReplayDatasetMeta({
-        data: dataset?.data,
-        label: dataset?.label,
-        shotStartSec,
-        maxTime,
-        frameCount,
-        frameDurationSec,
-      }),
-    ),
+    prepareDatasets() {
+      if (this.mainReplayDatasets) return;
+      const bucket = p => Math.max(0, Math.ceil((p.x - shotStartSec) / frameDurationSec));
+      const prepare = dataset => ({ ...buildReplayDatasetMeta(dataset), bucket });
+      this.mainReplayDatasets = (mainDatasets || []).map(prepare);
+      this.tempReplayDatasets = (tempDatasets || []).map(prepare);
+    },
     mainAnnotationMeta: buildReplayAnnotationMeta(
       mainAnnotations,
       shotStartSec,
