@@ -221,7 +221,7 @@ class Controller {
     // collect the event ids to fire; the public wrappers dispatch them after unlocking
     // so plugin handlers never run under the lock (avoids lock-order inversions).
     bool isActiveLocked() const { return currentProcess != nullptr && currentProcess->isActive(); }
-    void startProcessLocked(std::unique_ptr<Process> process, std::vector<const char *> &events);
+    bool startProcessLocked(std::unique_ptr<Process> process, std::vector<const char *> &events);
     void deactivateLocked(std::vector<const char *> &events);
     void afterDeactivate();
     // Relax the BLE interval only once the stop command has been acknowledged (see afterDeactivate()).
@@ -309,7 +309,6 @@ class Controller {
     std::unique_ptr<Process> currentProcess;
     std::unique_ptr<Process> lastProcess;
 
-    unsigned long grindActiveUntil = 0;
     unsigned long lastPing = 0;
     unsigned long lastProgress = 0;
     unsigned long lastAction = 0;
