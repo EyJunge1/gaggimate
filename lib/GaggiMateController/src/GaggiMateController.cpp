@@ -728,7 +728,7 @@ void GaggiMateController::handleSerialCommand(char c) {
             ESP_LOGI("Controller", "║  ├─ Flow: %.2f", dimmedPump->getPumpFlow());
         }
         if (_config.capabilites.dualBoiler) {
-            ESP_LOGI("Controller", "║  ├─ Steam Boiler Low: %.2f", waterSense ? waterSense->getState() : false);
+            ESP_LOGI("Controller", "║  ├─ Steam Boiler Low: %d", waterSense ? waterSense->getState() : false);
             ESP_LOGI("Controller", "║  ├─ Temperature2: %.2f", steamTemperature->read());
         }
         ESP_LOGI("Controller", "║  └─ Temperature: %.2f", brew.value());
@@ -737,7 +737,7 @@ void GaggiMateController::handleSerialCommand(char c) {
         if (_config.capabilites.dualBoiler) {
             ESP_LOGI("Controller", "║  ├─ Refill: %d", refill->getState());
             ESP_LOGI("Controller", "║  ├─ Aux: %d", aux->getState());
-            ESP_LOGI("Controller", "║  ├─ Steam Temperature: %d", heater2->getSetpoint());
+            ESP_LOGI("Controller", "║  ├─ Steam Temperature: %.2f", heater2->getSetpoint());
         }
         if (_config.capabilites.dimming && _config.capabilites.pressure) {
             auto dimmedPump = static_cast<DimmedPump *>(pump.get());
@@ -753,7 +753,7 @@ void GaggiMateController::handleSerialCommand(char c) {
         size_t total = heap_caps_get_total_size(MALLOC_CAP_DEFAULT | MALLOC_CAP_INTERNAL);
         float fragmentation = 100 - (largest * 100) / free;
         ESP_LOGI("Controller", "╠═ Memory");
-        ESP_LOGI("Controller", "║  ├─ Heap: %d / %d (%.2f%%)", (total - free), total, (100.0f * (total - free)) / total);
+        ESP_LOGI("Controller", "║  ├─ Heap: %zu / %zu (%.2f%%)", (total - free), total, (100.0f * (total - free)) / total);
         ESP_LOGI("Controller", "║  └─ Fragmentation: %.2f%%", fragmentation);
         ESP_LOGI("Controller", "");
     } else {
