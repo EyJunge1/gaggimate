@@ -19,6 +19,15 @@ jobs:
           python-version: '3.11'
       - name: Install PlatformIO Core
         run: pip install --upgrade platformio
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - name: Validate seed profiles, firmware round-trips and shot CSV
+        run: |
+          npm ci --prefix web --ignore-scripts
+          pio pkg install -e display-sim --library 'bblanchon/ArduinoJson@^7.2.1' --no-save
+          bash scripts/test_profiles.sh
+          python3 scripts/test_json2csv.py
       - name: Run static code analysis for display
         continue-on-error: true
         run: platformio check -e display --fail-on-defect=medium -f "-<*>" -f "+<src/display/>" -f "-<src/display/ui>"
