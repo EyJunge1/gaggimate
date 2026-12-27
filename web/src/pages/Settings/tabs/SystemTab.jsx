@@ -371,7 +371,12 @@ export function SystemTab() {
     setRebuilt(false);
     setRebuilding(true);
     setRebuildProgress({ total: 0, current: 0, status: 'starting' });
-    apiService.send({ tp: 'req:history:rebuild' });
+    try {
+      const response = await apiService.request({ tp: 'req:history:rebuild' });
+      if (response.error) setRebuilding(false);
+    } catch {
+      setRebuilding(false);
+    }
   }, [apiService]);
 
   if (phase > 0) {
