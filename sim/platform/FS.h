@@ -42,7 +42,15 @@ class File : public Stream {
 
     // Print/Stream
     size_t write(uint8_t c) override { return _h && _h->fp ? fwrite(&c, 1, 1, _h->fp) : 0; }
-    size_t write(const uint8_t *buf, size_t size) override { return _h && _h->fp ? fwrite(buf, 1, size, _h->fp) : 0; }
+#ifdef HISTORY_TEST
+    inline static size_t (*beforeWrite)(const char *, size_t) = nullptr;
+#endif
+    size_t write(const uint8_t *buf, size_t size) override {
+#ifdef HISTORY_TEST
+        if (beforeWrite) size = beforeWrite(path(), size);
+#endif
+        return _h && _h->fp ? fwrite(buf, 1, size, _h->fp) : 0;
+    }
     int available() override {
         if (!_h || !_h->fp)
             return 0;

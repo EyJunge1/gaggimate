@@ -94,19 +94,22 @@ void ShotHistoryPlugin::setup(Controller *c, PluginManager *pm) {
         fs = &SD_MMC;
         ESP_LOGI("ShotHistoryPlugin", "Logging shot history to SD card");
     }
-    pm->on("controller:brew:start", [this](Event const &) { startRecording(); });
-    pm->on("controller:brew:end", [this](Event const &) { endRecording(); });
-    pm->on("controller:brew:clear", [this](Event const &) { endExtendedRecording(); });
-    pm->on("controller:volumetric-measurement:estimation:change",
-           [this](Event const &event) { currentEstimatedWeight = event.getFloat("value"); });
-    pm->on("controller:volumetric-measurement:active:change",
-           [this](Event const &event) { currentActiveWeight = event.getFloat("value"); });
-    pm->on("controller:volumetric-measurement:scale-flow:change", [this](Event const &event) {
-        currentScaleFlow = event.getFloat("value");
-        lastScaleFlowTime = millis();
-    });
-    pm->on("boiler:currentTemperature:change", [this](Event const &event) { currentTemperature = event.getFloat("value"); });
-    pm->on("pump:puck-resistance:change", [this](Event const &event) { currentPuckResistance = event.getFloat("value"); });
+    pm->on("controller:brew:start", [this](const Event &) { enqueue(Command::Start); });
+    pm->on("controller:brew:end", [this](const Event &) { enqueue(Command::End); });
+    pm->on("controller:brew:clear", [this](const Event &) { enqueue(Command::Clear); });
+    auto observe = [this, pm](const char *name, float Measurements::*field) {
+        pm->on(name, [this, field](const Event &event) {
+            std::lock_guard<std::mutex> lock(inbox);
+            latest.*field = event.getFloat("value");
+            if (field == &Measurements::scaleFlow)
+                latest.flowTime = millis();
+        });
+    };
+    observe("controller:volumetric-measurement:estimation:change", &Measurements::estimate);
+    observe("controller:volumetric-measurement:active:change", &Measurements::weight);
+    observe("controller:volumetric-measurement:scale-flow:change", &Measurements::scaleFlow);
+    observe("boiler:currentTemperature:change", &Measurements::temperature);
+    observe("pump:puck-resistance:change", &Measurements::resistance);
     // Initialize rebuild state
     rebuildInProgress = false;
     // Leftover from the abandoned separate recent-shots index; aggregates now live in index.bin.
@@ -117,11 +120,10 @@ void ShotHistoryPlugin::setup(Controller *c, PluginManager *pm) {
 }
 
 // Prefer the scale's native flow, or puck flow when the weight is itself the flow estimate; else the derived EMA.
-float ShotHistoryPlugin::selectWeightFlow() const {
+float ShotHistoryPlugin::selectWeightFlow(const Measurements &values, unsigned long now) const {
     const VolumetricMeasurementSource source = controller->getEffectiveScaleSource();
-    if (source == VolumetricMeasurementSource::BLUETOOTH && lastScaleFlowTime != 0 &&
-        millis() - lastScaleFlowTime < SCALE_FLOW_STALE_MS) {
-        return currentScaleFlow;
+    if (source == VolumetricMeasurementSource::BLUETOOTH && values.flowTime != 0 && now - values.flowTime < SCALE_FLOW_STALE_MS) {
+        return values.scaleFlow;
     }
     if (source == VolumetricMeasurementSource::FLOW_ESTIMATION) {
         return controller->getCurrentPuckFlow();
@@ -130,43 +132,52 @@ float ShotHistoryPlugin::selectWeightFlow() const {
 }
 
 void ShotHistoryPlugin::record() {
-    bool shouldRecord = recording || extendedRecording;
-
-    if (shouldRecord && (controller->getMode() == MODE_BREW || extendedRecording)) {
-        if (!isFileOpen) {
-            if (!fs->exists("/h")) {
-                fs->mkdir("/h");
+    // Only this task owns the log, aggregates and recording state. Never hold
+    // the inbox or process lock while waiting for storage or firing callbacks.
+    for (;;) {
+        Command cmd{Command::Clear};
+        {
+            std::lock_guard<std::mutex> lock(inbox);
+            if (pending.empty()) {
+                recorderBusy = recording || extendedRecording || isFileOpen;
+                break;
             }
-            currentFile = fs->open("/h/" + currentId + ".slog", FILE_WRITE);
-            if (currentFile) {
-                isFileOpen = true;
-                // Prepare header
-                memset(&header, 0, sizeof(header));
-                header.magic = SHOT_LOG_MAGIC;
-                header.version = SHOT_LOG_VERSION;
-                header.reserved0 = (uint8_t)SHOT_LOG_SAMPLE_SIZE; // record sample size actually used
-                header.headerSize = SHOT_LOG_HEADER_SIZE;
-                header.sampleInterval = SHOT_LOG_SAMPLE_INTERVAL_MS;
-                header.fieldsMask = SHOT_LOG_FIELDS_MASK_ALL;
-                header.startEpoch = getTime();
-                Profile profile = controller->getProfileManager()->getSelectedProfile();
-                strncpy(header.profileId, profile.id.c_str(), sizeof(header.profileId) - 1);
-                header.profileId[sizeof(header.profileId) - 1] = '\0';
-                strncpy(header.profileName, profile.label.c_str(), sizeof(header.profileName) - 1);
-                header.profileName[sizeof(header.profileName) - 1] = '\0';
-                header.phaseTransitionCount = 0; // Initialize phase transition count
-                // Brew delay (ms) the shot ran with; round and clamp into the uint16_t field
-                double delayMs = currentBrewDelay > 0.0 ? currentBrewDelay + 0.5 : 0.0;
-                header.brewDelayMs = delayMs > 65535.0 ? 65535 : static_cast<uint16_t>(delayMs);
-                // Write header placeholder
-                currentFile.write(reinterpret_cast<const uint8_t *>(&header), sizeof(header));
-            }
+            cmd = std::move(pending.front());
+            pending.pop_front();
         }
+        if (cmd.kind == Command::End) {
+            if (recording)
+                endRecording(cmd);
+            if (!extendedRecording)
+                finish(cmd.at);
+        } else {
+            finish(cmd.at);
+            if (cmd.kind == Command::Start)
+                startRecording(cmd);
+        }
+    }
+    if (!isFileOpen)
+        return;
+    ShotLogSample sample{};
+    Measurements values;
+    unsigned long now;
+    {
+        std::lock_guard<std::recursive_mutex> processLock(controller->getProcessLock());
+        {
+            std::lock_guard<std::mutex> lock(inbox);
+            // A new brew may have started while opening the old file.
+            if (!pending.empty())
+                return;
+            values = latest;
+            now = millis();
+        }
+        if (!extendedRecording && controller->getMode() != MODE_BREW)
+            return;
         // Derived weight flow (vf fallback, see selectWeightFlow): derive from the same non-negative weight we
         // store in sample.v so the two can never disagree, and skip the EMA update
         // on an implausible single-sample jump so one bad scale reading cannot
         // saturate vf for seconds. See GM-110.
-        const float activeWeight = currentActiveWeight > 0.0f ? currentActiveWeight : 0.0f;
+        const float activeWeight = values.weight > 0.0f ? values.weight : 0.0f;
         const float activeDiff = activeWeight - lastActiveWeight;
         const bool plausibleActiveDelta = fabsf(activeDiff) <= MAX_PLAUSIBLE_WEIGHT_DELTA;
         if (plausibleActiveDelta) {
@@ -175,22 +186,21 @@ void ShotHistoryPlugin::record() {
         }
         lastActiveWeight = activeWeight;
 
-        ShotLogSample sample{};
         // Capture when this sampling pass actually runs. Older formats inferred
         // time from sampleCount, which compressed the chart whenever task/SD
         // overhead made the nominal 250 ms loop run late.
-        sample.t = millis() - shotStart;
+        sample.t = now - shotStart;
         sample.tt = encodeUnsigned(controller->getTargetTemp(), TEMP_SCALE, TEMP_MAX_VALUE);
-        sample.ct = encodeUnsigned(currentTemperature, TEMP_SCALE, TEMP_MAX_VALUE);
+        sample.ct = encodeUnsigned(values.temperature, TEMP_SCALE, TEMP_MAX_VALUE);
         sample.tp = encodeUnsigned(controller->getTargetPressure(), PRESSURE_SCALE, PRESSURE_MAX_VALUE);
         sample.cp = encodeUnsigned(controller->getCurrentPressure(), PRESSURE_SCALE, PRESSURE_MAX_VALUE);
         sample.fl = encodeSigned(controller->getCurrentPumpFlow(), FLOW_SCALE, FLOW_MIN_VALUE, FLOW_MAX_VALUE);
         sample.tf = encodeSigned(controller->getTargetFlow(), FLOW_SCALE, FLOW_MIN_VALUE, FLOW_MAX_VALUE);
         sample.pf = encodeSigned(controller->getCurrentPuckFlow(), FLOW_SCALE, FLOW_MIN_VALUE, FLOW_MAX_VALUE);
-        sample.vf = encodeSigned(selectWeightFlow(), FLOW_SCALE, FLOW_MIN_VALUE, FLOW_MAX_VALUE);
+        sample.vf = encodeSigned(selectWeightFlow(values, now), FLOW_SCALE, FLOW_MIN_VALUE, FLOW_MAX_VALUE);
         sample.v = encodeUnsigned(activeWeight, WEIGHT_SCALE, WEIGHT_MAX_VALUE);
-        sample.ev = encodeUnsigned(currentEstimatedWeight, WEIGHT_SCALE, WEIGHT_MAX_VALUE);
-        sample.pr = encodeUnsigned(currentPuckResistance, RESISTANCE_SCALE, RESISTANCE_MAX_VALUE);
+        sample.ev = encodeUnsigned(values.estimate, WEIGHT_SCALE, WEIGHT_MAX_VALUE);
+        sample.pr = encodeUnsigned(values.resistance, RESISTANCE_SCALE, RESISTANCE_MAX_VALUE);
         sample.si = getSystemInfo(); // Pack system state information
         sample.wp = encodeUnsigned(controller->getCurrentWaterPumped(), WEIGHT_SCALE, WEIGHT_MAX_VALUE);
         // Apply the same spike rejection to the final-weight maximum. A real
@@ -202,8 +212,6 @@ void ShotHistoryPlugin::record() {
 
         // Track phase transitions
         if (controller->getMode() == MODE_BREW) {
-            // Deref under the process lock — other tasks delete the process at any time (GM-147).
-            std::lock_guard<std::recursive_mutex> guard(controller->getProcessLock());
             Process *process = controller->getProcess();
             if (process != nullptr && process->getType() == MODE_BREW) {
                 auto *brewProcess = static_cast<BrewProcess *>(process);
@@ -216,69 +224,73 @@ void ShotHistoryPlugin::record() {
                 }
             }
         }
+    }
+    if (ioBufferPos + sizeof(sample) > sizeof(ioBuffer)) {
+        flushBuffer();
+    }
+    memcpy(ioBuffer + ioBufferPos, &sample, sizeof(sample));
+    ioBufferPos += sizeof(sample);
+    sampleCount++;
 
-        if (isFileOpen) {
-            if (ioBufferPos + sizeof(sample) > sizeof(ioBuffer)) {
-                flushBuffer();
-            }
-            memcpy(ioBuffer + ioBufferPos, &sample, sizeof(sample));
-            ioBufferPos += sizeof(sample);
-            sampleCount++;
+    // Track running aggregates for the rolling recent-shots buffer.
+    tempSumScaled += sample.ct;
+    tempSampleCount++;
+    if (sample.cp > maxPressureScaled) {
+        maxPressureScaled = sample.cp;
+    }
+    if (sample.fl > 0) {
+        flowSumScaled += sample.fl;
+        positiveFlowCount++;
+    }
 
-            // Track running aggregates for the rolling recent-shots buffer.
-            tempSumScaled += sample.ct;
-            tempSampleCount++;
-            if (sample.cp > maxPressureScaled) {
-                maxPressureScaled = sample.cp;
-            }
-            if (sample.fl > 0) {
-                flowSumScaled += sample.fl;
-                positiveFlowCount++;
-            }
+    // Check for weight stabilization during extended recording
+    if (extendedRecording) {
+
+        bool canProcessWeight = (controller != nullptr);
+        if (canProcessWeight) {
+            canProcessWeight = controller->isVolumetricAvailable();
         }
 
-        // Check for weight stabilization during extended recording
-        if (extendedRecording) {
-            const unsigned long now = millis();
+        if (!canProcessWeight) {
+            // If BLE connection is unstable, end extended recording early
+            extendedRecording = false;
+        }
 
-            bool canProcessWeight = (controller != nullptr);
-            if (canProcessWeight) {
-                canProcessWeight = controller->isVolumetricAvailable();
+        const float weightDiff = abs(values.weight - lastStableWeight);
+
+        if (weightDiff < WEIGHT_STABILIZATION_THRESHOLD) {
+            if (lastWeightChangeTime == 0) {
+                lastWeightChangeTime = now;
             }
-
-            if (!canProcessWeight) {
-                // If BLE connection is unstable, end extended recording early
-                extendedRecording = false;
-                return;
-            }
-
-            const float weightDiff = abs(currentActiveWeight - lastStableWeight);
-
-            if (weightDiff < WEIGHT_STABILIZATION_THRESHOLD) {
-                if (lastWeightChangeTime == 0) {
-                    lastWeightChangeTime = now;
-                }
-                // Weight has been stable for the threshold time, stop extended recording
-                if (now - lastWeightChangeTime >= WEIGHT_STABILIZATION_TIME) {
-                    extendedRecording = false;
-                }
-            } else {
-                // Weight changed, reset stabilization timer
-                lastWeightChangeTime = 0;
-                lastStableWeight = currentActiveWeight;
-            }
-
-            // Also stop extended recording after maximum duration
-            if (now - extendedRecordingStart >= EXTENDED_RECORDING_DURATION) {
+            // Weight has been stable for the threshold time, stop extended recording
+            if (now - lastWeightChangeTime >= WEIGHT_STABILIZATION_TIME) {
                 extendedRecording = false;
             }
+        } else {
+            // Weight changed, reset stabilization timer
+            lastWeightChangeTime = 0;
+            lastStableWeight = values.weight;
+        }
+
+        // Also stop extended recording after maximum duration
+        if (now - extendedRecordingStart >= EXTENDED_RECORDING_DURATION) {
+            extendedRecording = false;
         }
     }
-    if (!recording && !extendedRecording && isFileOpen) {
+    if (!recording && !extendedRecording) {
+        finish(now);
+        std::lock_guard<std::mutex> lock(inbox);
+        recorderBusy = !pending.empty();
+    }
+}
+
+void ShotHistoryPlugin::finish(unsigned long at) {
+    recording = extendedRecording = false;
+    if (isFileOpen) {
         flushBuffer();
         // Patch header with sampleCount and duration
         header.sampleCount = sampleCount;
-        header.durationMs = millis() - shotStart;
+        header.durationMs = at - shotStart;
         header.finalExitReason = finalExitReason; // why the shot ended (last phase exit or manual abort)
         float finalWeight = maxRecordedWeight;
         header.finalWeight = finalWeight > 0.0f ? encodeUnsigned(finalWeight, WEIGHT_SCALE, WEIGHT_MAX_VALUE) : 0;
@@ -286,7 +298,15 @@ void ShotHistoryPlugin::record() {
         currentFile.write(reinterpret_cast<const uint8_t *>(&header), sizeof(header));
         currentFile.close();
         isFileOpen = false;
-        pluginManager->trigger("history:shot:recorded"); // final weight and pumped water are written
+        // This event tares the scale. Never tare a successor already brewing.
+        bool restarted = false;
+        {
+            std::lock_guard<std::mutex> lock(inbox);
+            for (const auto &cmd : pending)
+                restarted |= cmd.kind == Command::Start;
+        }
+        if (!restarted)
+            pluginManager->trigger("history:shot:recorded");
         unsigned long duration = header.durationMs;
         if (duration <= 7500) { // Exclude failed shots and flushes
             fs->remove("/h/" + currentId + ".slog");
@@ -341,33 +361,48 @@ void ShotHistoryPlugin::record() {
     }
 }
 
-void ShotHistoryPlugin::startRecording() {
-    {
-        // Deref under the process lock — other tasks delete the process at any time (GM-147).
-        std::lock_guard<std::recursive_mutex> guard(controller->getProcessLock());
-        Process *process = controller->getProcess();
-        if (process != nullptr && process->getType() == MODE_BREW) {
-            BrewProcess *brewProcess = static_cast<BrewProcess *>(process);
-            if (brewProcess->isUtility()) {
-                return;
-            }
-            // Capture initial volumetric mode state (brew by weight vs brew by time)
-            shotStartedVolumetric = brewProcess->target == ProcessTarget::VOLUMETRIC;
-            // Capture the brew delay the shot runs with (fixed at process construction)
-            currentBrewDelay = brewProcess->brewDelay;
+void ShotHistoryPlugin::enqueue(Command::Kind kind) {
+    std::lock_guard<std::recursive_mutex> guard(controller->getProcessLock());
+    Command cmd{kind};
+    Process *process = kind == Command::Start ? controller->getProcess() : controller->getLastProcess();
+    if (kind != Command::Clear && process && process->getType() == MODE_BREW) {
+        auto *brew = static_cast<BrewProcess *>(process);
+        if (brew->isUtility())
+            return;
+        if (kind == Command::Start) {
+            cmd.volumetric = brew->target == ProcessTarget::VOLUMETRIC;
+            cmd.delay = brew->brewDelay;
+            cmd.profileId = brew->profile.id;
+            cmd.profileName = brew->profile.label;
+        } else {
+            cmd.reason = static_cast<uint8_t>(brew->processPhase == ProcessPhase::FINISHED ? brew->lastExitReason
+                                                                                           : PhaseExitReason::ABORTED);
+            cmd.dose = brew->profile.dose;
         }
     }
+    std::lock_guard<std::mutex> lock(inbox);
+    if (kind == Command::Start) {
+        cmd.epoch = time(nullptr);
+        latest.weight = latest.estimate = latest.scaleFlow = 0;
+        latest.flowTime = 0;
+        recorderBusy = true;
+    } else if (kind == Command::End) {
+        cmd.volumetric = controller->isVolumetricAvailable();
+        cmd.weight = latest.weight;
+    }
+    pending.push_back(std::move(cmd));
+}
+
+void ShotHistoryPlugin::startRecording(const Command &cmd) {
+    shotStartedVolumetric = cmd.volumetric;
     currentId = padId(String(controller->getSettings().getHistoryIndex()));
-    shotStart = millis();
+    shotStart = cmd.at;
     lastWeightChangeTime = 0;
     extendedRecordingStart = 0;
-    currentActiveWeight = 0.0f;
     lastStableWeight = 0.0f;
-    currentEstimatedWeight = 0.0f;
     currentActiveFlow = 0.0f;
     lastActiveWeight = 0.0f;
     maxRecordedWeight = 0.0f;
-    currentProfileName = controller->getProfileManager()->getSelectedProfile().label;
     recording = true;
     extendedRecording = false;
     sampleCount = 0;
@@ -382,40 +417,46 @@ void ShotHistoryPlugin::startRecording() {
     lastRecordedPhase = 0xFF;                                      // Invalid value to detect first phase
     finalExitReason = static_cast<uint8_t>(PhaseExitReason::NONE); // Reset shot-end reason
     shotDose = 0.0f;
-}
-
-unsigned long ShotHistoryPlugin::getTime() {
-    time_t now;
-    time(&now);
-    return now;
-}
-
-void ShotHistoryPlugin::endRecording() {
-    // Capture how the shot ended: if the process ran to completion, reuse the last phase's exit reason;
-    // if it was still running when stopped, the user aborted it. getLastProcess() is the just-ended brew
-    // process here (deactivate() moves currentProcess -> lastProcess before firing controller:brew:end).
-    if (controller != nullptr) {
-        // Deref under the process lock — other tasks delete the process at any time (GM-147).
-        std::lock_guard<std::recursive_mutex> guard(controller->getProcessLock());
-        Process *last = controller->getLastProcess();
-        if (last != nullptr && last->getType() == MODE_BREW) {
-            auto *brewProcess = static_cast<BrewProcess *>(last);
-            PhaseExitReason reason =
-                brewProcess->processPhase == ProcessPhase::FINISHED ? brewProcess->lastExitReason : PhaseExitReason::ABORTED;
-            finalExitReason = static_cast<uint8_t>(reason);
-            shotDose = brewProcess->profile.dose; // process copy, unaffected by later temporary adjustments
-        }
+    if (!fs->exists("/h")) {
+        fs->mkdir("/h");
     }
+    currentFile = fs->open("/h/" + currentId + ".slog", FILE_WRITE);
+    if (currentFile) {
+        isFileOpen = true;
+        // Prepare header
+        memset(&header, 0, sizeof(header));
+        header.magic = SHOT_LOG_MAGIC;
+        header.version = SHOT_LOG_VERSION;
+        header.reserved0 = (uint8_t)SHOT_LOG_SAMPLE_SIZE; // record sample size actually used
+        header.headerSize = SHOT_LOG_HEADER_SIZE;
+        header.sampleInterval = SHOT_LOG_SAMPLE_INTERVAL_MS;
+        header.fieldsMask = SHOT_LOG_FIELDS_MASK_ALL;
+        header.startEpoch = cmd.epoch;
+        strncpy(header.profileId, cmd.profileId.c_str(), sizeof(header.profileId) - 1);
+        header.profileId[sizeof(header.profileId) - 1] = '\0';
+        strncpy(header.profileName, cmd.profileName.c_str(), sizeof(header.profileName) - 1);
+        header.profileName[sizeof(header.profileName) - 1] = '\0';
+        header.phaseTransitionCount = 0; // Initialize phase transition count
+        // Brew delay (ms) the shot ran with; round and clamp into the uint16_t field
+        double delayMs = cmd.delay > 0.0 ? cmd.delay + 0.5 : 0.0;
+        header.brewDelayMs = delayMs > 65535.0 ? 65535 : static_cast<uint16_t>(delayMs);
+        // Write header placeholder
+        currentFile.write(reinterpret_cast<const uint8_t *>(&header), sizeof(header));
+    }
+}
 
-    if (recording && controller && controller->isVolumetricAvailable() && currentActiveWeight > 0) {
+void ShotHistoryPlugin::endRecording(const Command &cmd) {
+    finalExitReason = cmd.reason;
+    shotDose = cmd.dose;
+    if (cmd.volumetric && cmd.weight > 0) {
         // Start extended recording for any shot with active weight data
         extendedRecording = true;
-        extendedRecordingStart = millis();
-        lastStableWeight = currentActiveWeight;
+        extendedRecordingStart = cmd.at;
+        lastStableWeight = cmd.weight;
         lastWeightChangeTime = 0;
     }
 
-    // Notify clients immediately, without waiting for the history file write
+    // Notify clients on the recorder tick, without waiting for the history file write
     // (which can lag behind by the extended-recording window above). Pressure
     // and flow are already final at this point: the pump is off, so any
     // further samples recorded during extended recording have cp/fl at or
@@ -432,12 +473,6 @@ void ShotHistoryPlugin::endRecording() {
     recording = false;
 }
 
-void ShotHistoryPlugin::endExtendedRecording() {
-    if (extendedRecording) {
-        extendedRecording = false;
-    }
-}
-
 void ShotHistoryPlugin::recordPhaseTransition(uint8_t phaseNumber, uint16_t sampleIndex, uint8_t reason) {
     // Only record if we have space and a valid header
     if (header.phaseTransitionCount >= 12 || !isFileOpen) {
@@ -445,7 +480,7 @@ void ShotHistoryPlugin::recordPhaseTransition(uint8_t phaseNumber, uint16_t samp
     }
 
     // Get current profile to extract phase name
-    Profile profile = controller->getProfileManager()->getSelectedProfile();
+    const auto &profile = static_cast<BrewProcess *>(controller->getProcess())->profile;
     PhaseTransition &transition = header.phaseTransitions[header.phaseTransitionCount];
 
     transition.sampleIndex = sampleIndex;
@@ -937,7 +972,7 @@ bool ShotHistoryPlugin::deleteAllHistory(size_t &deleted) {
 }
 
 const char *ShotHistoryPlugin::startAsyncDeleteAll() {
-    if (recording || extendedRecording || isFileOpen) {
+    if (recorderBusy) {
         return "Recording in progress";
     }
     if (rebuildInProgress) {
