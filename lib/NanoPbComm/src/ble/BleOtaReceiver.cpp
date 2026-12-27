@@ -128,7 +128,10 @@ void BleOtaReceiver::finishTask(void *arg) {
 }
 
 void BleOtaReceiver::onDisconnect() {
-    if (_otaHandle != 0 && !_finishing)
+    if (_finishing)
+        return;
+    _expectedSize = _packetSize = _parts = 0;
+    if (_otaHandle != 0)
         abortUpdate("Disconnected");
 }
 
@@ -198,7 +201,6 @@ void BleOtaReceiver::onWrite(NimBLECharacteristic *characteristic) {
     case 0xFF:
         if (len < 5)
             break;
-        _updating = true;
         _parts = (data[1] * 256) + data[2];
         _packetSize = (data[3] * 256) + data[4];
         break;

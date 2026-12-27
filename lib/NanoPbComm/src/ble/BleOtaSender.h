@@ -5,6 +5,7 @@
 #include "BleClientTransport.h"
 #include "BleOta.h"
 #include <NimBLEDevice.h>
+#include <mutex>
 
 // Display side of the BLE firmware update (protocol in BleOta.h); streams the image to the controller's BleOtaReceiver.
 class BleOtaSender : public OtaSender {
@@ -31,8 +32,15 @@ class BleOtaSender : public OtaSender {
     NimBLERemoteCharacteristic *_txChar = nullptr;
     NimBLERemoteCharacteristic *_rxChar = nullptr;
 
-    volatile uint8_t _lastSignal = 0x00; // written from the NimBLE task, polled from the calling task
-    volatile bool _fastMode = false;     // from the 0xAA reply: controller sends no 0xF1 between parts
+    struct Signal {
+        uint8_t code;
+        bool fast;
+    };
+    std::mutex _signalMutex;
+    static constexpr size_t SIGNAL_CAPACITY = 8;
+    Signal _signals[SIGNAL_CAPACITY]{};
+    size_t _head = 0, _count = 0;
+    bool _rejected = false;
     uint32_t _currentPart = 0;
     uint32_t _fileParts = 0;
     uint32_t _offset = 0;
@@ -43,7 +51,8 @@ class BleOtaSender : public OtaSender {
     bool sendPart(uint32_t totalSize, const ReadFn &read);
     bool sendPacket(uint8_t index, uint16_t len, const ReadFn &read);
     bool sendData(uint8_t *data, uint16_t len, bool response = true) const;
-    uint8_t waitForSignal();
+    Signal nextSignal(bool skipProgress);
+    Signal waitForSignal(bool skipProgress = false);
     void onReceive(NimBLERemoteCharacteristic *characteristic, uint8_t *data, size_t length, bool isNotify);
 
     static constexpr const char *LOG_TAG = "BleOtaSender";
