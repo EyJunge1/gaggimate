@@ -83,7 +83,8 @@ class HardwareScale {
     float _pending_outlier = 0.0f;
     unsigned long _read_failure_started_ms = 0;
     bool _read_fault_reported = false;
-    std::atomic<unsigned long> _responsive_until{0};
+    mutable portMUX_TYPE _activityMux = portMUX_INITIALIZER_UNLOCKED;
+    int64_t _responsiveUntilUs = 0;
     float _published_weight = 0.0f;
     float _zero_bias = 0.0f;
     float _zero_median_samples[SCALE_ZERO_TRACK_MEDIAN_SAMPLES]{};
@@ -108,7 +109,7 @@ class HardwareScale {
     portMUX_TYPE _read_mux = portMUX_INITIALIZER_UNLOCKED;
 
     const char *LOG_TAG = "HardwareScale";
-    static void loopTask(void *arg);
+    [[noreturn]] static void loopTask(void *arg);
 
     RawReading readRaw();
     bool waitUntilReady(unsigned long timeoutMs) const;
