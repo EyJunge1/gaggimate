@@ -5,6 +5,7 @@
 #include <Arduino.h>
 #include <PCA9634/PCA9634.h>
 #include <memory>
+#include <mutex>
 
 class LedController {
   public:
@@ -19,6 +20,8 @@ class LedController {
   private:
     static constexpr uint8_t CHANNEL_COUNT = 8;
 
+    std::mutex stateMutex;
+    void disableLocked();
     bool initialize();
     bool recover();
     // Bus-level helpers below expect the caller to hold the bus lock.
